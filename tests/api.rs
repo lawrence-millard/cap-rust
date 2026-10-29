@@ -38,13 +38,54 @@ fn test_config() -> Config {
 }
 
 async fn app() -> axum::Router {
-    let config = test_config();
+    app_with_config(test_config()).await
+}
+
+async fn app_with_config(config: Config) -> axum::Router {
     let state = Arc::new(AppState::new(config).await.expect("init app state"));
     sqlx::migrate!("./migrations")
         .run(&state.db)
         .await
         .expect("migrations");
     router(state)
+}
+
+async fn upload_result_mp4(app: &axum::Router, auth: &str, video_id: &str) {
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/upload/signed")
+                .header(AUTHORIZATION, auth)
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::json!({"videoId": video_id, "subpath": "result.mp4"}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let upload_url = json_body(resp).await["presignedPutData"]["url"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri(&upload_url)
+                .header(CONTENT_TYPE, "video/mp4")
+                .header(header::CONTENT_LENGTH, "1024")
+                .body(Body::from(vec![0u8; 1024]))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
 }
 
 async fn body_text(resp: axum::response::Response) -> String {
@@ -507,6 +548,46 @@ async fn path_traversal_rejected_on_upload() {
 
 #[tokio::test]
 #[ignore]
+async fn video_default_public_false_sets_private_access_mode() {
+    let mut config = test_config();
+    config.video_default_public = false;
+    let app = app_with_config(config).await;
+    let (api_key, _, _) = register(&app, "dave").await;
+    let auth = format!("Bearer {api_key}");
+
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/desktop/video/create?recordingMode=desktopMP4&name=private-by-default")
+                .header(AUTHORIZATION, &auth)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let video_id = json_body(resp).await["id"].as_str().unwrap().to_string();
+
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/videos/{video_id}"))
+                .header(AUTHORIZATION, &auth)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = json_body(resp).await;
+    assert_eq!(body["public"], false);
+    assert_eq!(body["accessMode"], "private");
+}
+
+#[tokio::test]
+#[ignore]
 async fn password_access_gates_share_and_playlist() {
     let app = app().await;
     let (api_key, _, _) = register(&app, "gina").await;
@@ -524,6 +605,7 @@ async fn password_access_gates_share_and_playlist() {
         .await
         .unwrap();
     let video_id = json_body(resp).await["id"].as_str().unwrap().to_string();
+    upload_result_mp4(&app, &auth, &video_id).await;
 
     let resp = app
         .clone()
@@ -605,12 +687,38 @@ async fn password_access_gates_share_and_playlist() {
         )
         .await
         .unwrap();
-    // No media uploaded yet → still 404 for the object, but access is allowed past policy.
-    assert!(
-        resp.status() == StatusCode::NOT_FOUND || resp.status() == StatusCode::SEE_OTHER,
-        "unexpected status {}",
-        resp.status()
-    );
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+
+    // Rotating the password bumps the cookie epoch; the old cookie must stop working.
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri(format!("/api/videos/{video_id}/access"))
+                .header(AUTHORIZATION, &auth)
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::json!({"mode": "password", "password": "hunter2!!"}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/playlist?videoId={video_id}&videoType=mp4"))
+                .header(header::COOKIE, &cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
@@ -632,6 +740,7 @@ async fn downloads_enabled_blocks_explicit_download_query() {
         .await
         .unwrap();
     let video_id = json_body(resp).await["id"].as_str().unwrap().to_string();
+    upload_result_mp4(&app, &auth, &video_id).await;
 
     let resp = app
         .clone()
@@ -675,11 +784,7 @@ async fn downloads_enabled_blocks_explicit_download_query() {
         )
         .await
         .unwrap();
-    assert!(
-        resp.status() == StatusCode::NOT_FOUND || resp.status() == StatusCode::SEE_OTHER,
-        "unexpected status {}",
-        resp.status()
-    );
+    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
 
     let resp = app
         .clone()

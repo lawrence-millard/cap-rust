@@ -13,8 +13,6 @@ use crate::state::AppState;
 
 const ACCESS_COOKIE: &str = "cap_recording_access";
 const ACCESS_TTL_SECS: i64 = 15 * 60;
-const MAX_PASSWORD_LEN: usize = 1024;
-const MIN_PASSWORD_LEN: usize = 8;
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -54,9 +52,7 @@ pub async fn set_access(
     let password_hash = match body.mode {
         AccessMode::Password => {
             let password = body.password.as_deref().unwrap_or_default();
-            if !(MIN_PASSWORD_LEN..=MAX_PASSWORD_LEN).contains(&password.len()) {
-                return Err(ApiError::BadRequest("password must be 8-1024 bytes".into()));
-            }
+            auth::validate_password_length(password)?;
             Some(auth::hash_password(password).await?)
         }
         AccessMode::Public | AccessMode::Private => None,
@@ -87,7 +83,7 @@ pub async fn unlock(
     Path(video_id): Path<String>,
     Json(body): Json<UnlockRequest>,
 ) -> Result<Response, ApiError> {
-    if body.password.len() > MAX_PASSWORD_LEN {
+    if body.password.len() > auth::MAX_PASSWORD_LEN {
         return Err(ApiError::Unauthorized);
     }
 

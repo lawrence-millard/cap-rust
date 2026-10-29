@@ -99,7 +99,7 @@ where
 pub fn validate_password_length(password: &str) -> Result<(), ApiError> {
     if !(MIN_PASSWORD_LEN..=MAX_PASSWORD_LEN).contains(&password.len()) {
         return Err(ApiError::BadRequest(
-            "password must be 8-1024 characters".into(),
+            "password must be 8-1024 bytes".into(),
         ));
     }
     Ok(())

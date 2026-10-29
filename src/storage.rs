@@ -104,8 +104,12 @@ pub async fn cleanup_staging(state: &AppState, max_age_secs: u64) {
             return;
         }
     };
+    // Match multipart_complete's reclaim window: only recent finalizing rows
+    // are protected; abandoned ones older than 6h become eligible for cleanup.
     let finalizing: std::collections::HashSet<String> = match sqlx::query_scalar::<_, String>(
-        "SELECT upload_id FROM multipart_uploads WHERE status = 'finalizing'",
+        "SELECT upload_id FROM multipart_uploads \
+         WHERE status = 'finalizing' \
+           AND updated_at >= now() - interval '6 hours'",
     )
     .fetch_all(&state.db)
     .await

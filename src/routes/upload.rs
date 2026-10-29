@@ -591,9 +591,12 @@ pub async fn multipart_complete(
         return Err(ApiError::BadRequest("upload is not active".into()));
     }
 
-    storage::touch_staging_activity(&state, &body.upload_id).await?;
-
-    if let Err(error) = assemble_multipart(&state, &body.upload_id, &key, &parts).await {
+    if let Err(error) = async {
+        storage::touch_staging_activity(&state, &body.upload_id).await?;
+        assemble_multipart(&state, &body.upload_id, &key, &parts).await
+    }
+    .await
+    {
         sqlx::query(
             "UPDATE multipart_uploads SET status = 'uploading', updated_at = now() \
              WHERE upload_id = $1 AND status = 'finalizing'",

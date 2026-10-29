@@ -115,21 +115,15 @@ fn build_cors(web_url: &str, extra_origins: &[String]) -> CorsLayer {
         origins.push(origin);
     }
     for origin in extra_origins {
-        if let Ok(value) = HeaderValue::from_str(origin.trim()) {
+        let trimmed = origin.trim().trim_end_matches('/');
+        if let Ok(value) = HeaderValue::from_str(trimmed) {
             origins.push(value);
         }
     }
-    if origins.is_empty() {
-        return CorsLayer::new()
-            .allow_origin(Any)
-            .allow_methods(Any)
-            .allow_headers([
-                header::AUTHORIZATION,
-                header::CONTENT_TYPE,
-                header::ACCEPT,
-                HeaderName::from_static("range"),
-            ]);
-    }
+    assert!(
+        !origins.is_empty(),
+        "no valid CORS origins: set WEB_URL or CORS_ORIGINS to a valid origin"
+    );
     CorsLayer::new()
         .allow_origin(AllowOrigin::list(origins))
         .allow_methods(Any)
