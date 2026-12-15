@@ -1,5 +1,9 @@
+//! HTTP surface. Each `*_routes` function below owns one client's routes, so
+//! the full map reads top to bottom: pages, account, owner video API,
+//! collaboration, Cap Desktop, uploads, and the Cap CLI (`/api/v1`).
+
 use axum::Router;
-use axum::routing::{delete, get, post, put};
+use axum::routing::{delete, get, patch, post, put};
 use std::sync::Arc;
 
 use crate::state::AppState;
@@ -11,33 +15,65 @@ pub mod collaboration;
 pub mod desktop;
 pub mod embed;
 pub mod health;
+pub mod home;
 pub mod media;
 pub mod playlist;
 pub mod session;
 pub mod share;
 pub mod ui;
 pub mod upload;
+pub mod v1;
 pub mod videos;
+
+type Routes = Router<Arc<AppState>>;
 
 pub fn router(state: Arc<AppState>) -> Router {
     Router::new()
-        .route("/health", get(health::health))
-        .route("/", get(share::blank))
-        .route("/s/{video_id}", get(share::video))
-        .route("/embed/{video_id}", get(embed::embed))
-        .route("/media/{*key}", get(media::get))
-        .route("/up/{*key}", put(media::put).post(media::put))
-        .nest("/api", api_router())
+        .merge(page_routes())
+        .nest(
+            "/api",
+            Router::new()
+                .merge(account_routes())
+                .merge(video_routes())
+                .merge(collaboration_routes())
+                .merge(desktop_routes())
+                .merge(upload_routes()),
+        )
+        .nest("/api/v1", v1::router())
         .with_state(state)
 }
 
-fn api_router() -> Router<Arc<AppState>> {
+/// Browser pages and signed media.
+fn page_routes() -> Routes {
     Router::new()
-        .route("/desktop/session/request", get(session::request))
-        .route("/desktop/session/request", post(session::request_post))
+        .route("/", get(home::page))
+        .route("/health", get(health::health))
+        .route("/s/{video_id}", get(share::video))
+        .route("/embed/{video_id}", get(embed::embed))
+        .route(
+            "/cli/authorize",
+            get(v1::authorize::page).post(v1::authorize::submit),
+        )
+        .route("/media/{*key}", get(media::get))
+        .route("/up/{*key}", put(media::put).post(media::put))
+}
+
+/// Sign-in, accounts and API keys.
+fn account_routes() -> Routes {
+    Router::new()
+        .route(
+            "/desktop/session/request",
+            get(session::request).post(session::request_post),
+        )
         .route("/auth/register", post(auth::register))
         .route("/auth/login", post(auth::login))
-        .route("/oembed", get(embed::oembed))
+        .route("/api-keys", get(videos::list_api_keys))
+        .route("/api-keys/{key_id}", delete(videos::revoke_api_key))
+}
+
+/// Owner video API and public playback helpers.
+fn video_routes() -> Routes {
+    Router::new()
         .route("/videos", get(videos::list))
         .route(
             "/videos/{video_id}",
@@ -47,14 +83,18 @@ fn api_router() -> Router<Arc<AppState>> {
         )
         .route("/videos/{video_id}/status", get(videos::status))
         .route("/videos/{video_id}/download", get(videos::download))
-        .route(
-            "/videos/{video_id}/access",
-            axum::routing::patch(access::set_access),
-        )
+        .route("/videos/{video_id}/access", patch(access::set_access))
         .route(
             "/public/videos/{video_id}/access/unlock",
             post(access::unlock),
         )
+        .route("/oembed", get(embed::oembed))
+        .route("/playlist", get(playlist::get))
+}
+
+/// Captions, comments, reactions, views and download preference.
+fn collaboration_routes() -> Routes {
+    Router::new()
         .route(
             "/videos/{video_id}/captions",
             get(collaboration::owner_captions).post(collaboration::create_caption),
@@ -100,8 +140,11 @@ fn api_router() -> Router<Arc<AppState>> {
             "/public/videos/{video_id}/collaboration",
             get(collaboration::public_settings),
         )
-        .route("/api-keys", get(videos::list_api_keys))
-        .route("/api-keys/{key_id}", delete(videos::revoke_api_key))
+}
+
+/// What Cap Desktop calls besides uploads.
+fn desktop_routes() -> Routes {
+    Router::new()
         .route("/desktop/user/profile", get(desktop::user_profile))
         .route("/desktop/plan", get(desktop::plan))
         .route("/desktop/organizations", get(desktop::organizations))
@@ -142,6 +185,13 @@ fn api_router() -> Router<Arc<AppState>> {
             "/desktop/meetings/capabilities",
             get(desktop::meetings_capabilities),
         )
+        .route("/changelog", get(changelog::posts))
+        .route("/changelog/status", get(changelog::status))
+}
+
+/// Signed, multipart and completion uploads (Desktop and legacy CLI).
+fn upload_routes() -> Routes {
+    Router::new()
         .route("/upload/signed", post(upload::signed))
         .route("/upload/signed/batch", post(upload::signed_batch))
         .route(
@@ -161,7 +211,4 @@ fn api_router() -> Router<Arc<AppState>> {
             "/upload/recording-complete",
             post(upload::recording_complete),
         )
-        .route("/changelog", get(changelog::posts))
-        .route("/changelog/status", get(changelog::status))
-        .route("/playlist", get(playlist::get))
 }

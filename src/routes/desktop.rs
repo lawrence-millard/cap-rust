@@ -153,6 +153,46 @@ pub async fn storage_integrations(_user: CurrentUser) -> Json<Value> {
     }))
 }
 
+/// A recording row to create (or refresh, for the same owner).
+pub(crate) struct NewVideo<'a> {
+    pub id: &'a str,
+    pub recording_mode: &'a str,
+    pub is_screenshot: bool,
+    pub name: Option<&'a str>,
+    pub duration_secs: Option<f64>,
+    pub width: Option<i32>,
+    pub height: Option<i32>,
+    pub fps: Option<f64>,
+}
+
+/// Insert a recording, or refresh it when the caller already owns that id.
+/// Returns `false` when the id belongs to someone else.
+pub(crate) async fn upsert_video(
+    state: &AppState,
+    owner_id: &str,
+    video: NewVideo<'_>,
+) -> Result<bool, ApiError> {
+    let source = json!({ "type": video.recording_mode });
+    let created_id = sqlx::query_scalar::<_, String>(VIDEO_CREATE_SQL)
+        .bind(video.id)
+        .bind(owner_id)
+        .bind(default_video_name(video.is_screenshot))
+        .bind(&source)
+        .bind(video.is_screenshot)
+        .bind(video.duration_secs)
+        .bind(video.width)
+        .bind(video.height)
+        .bind(video.fps)
+        .bind(get_now())
+        .bind(state.config.storage_backend_name())
+        .bind(state.config.video_default_public)
+        .bind(video.name)
+        .fetch_optional(&state.db)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    Ok(created_id.is_some())
+}
+
 pub async fn video_create(
     State(state): State<Arc<AppState>>,
     user: CurrentUser,
@@ -168,7 +208,6 @@ pub async fn video_create(
     };
 
     let recording_mode = query.recording_mode.as_deref().unwrap_or("desktopMP4");
-    let source = serde_json::json!({"type": recording_mode});
     let is_screenshot = query.is_screenshot.as_deref() == Some("true");
     if state.config.storage_backend_name() == "s3" {
         if is_screenshot {
@@ -212,26 +251,22 @@ pub async fn video_create(
     if explicit_name.as_ref().is_some_and(|n| n.len() > 200) {
         return Err(ApiError::BadRequest("name must be 1-200 bytes".into()));
     }
-    let now = get_now();
-
-    let created_id = sqlx::query_scalar::<_, String>(VIDEO_CREATE_SQL)
-        .bind(&video_id)
-        .bind(user.user_id())
-        .bind(default_video_name(is_screenshot))
-        .bind(&source)
-        .bind(is_screenshot)
-        .bind(query.duration_in_secs)
-        .bind(query.width)
-        .bind(query.height)
-        .bind(query.fps)
-        .bind(now)
-        .bind(state.config.storage_backend_name())
-        .bind(state.config.video_default_public)
-        .bind(&explicit_name)
-        .fetch_optional(&state.db)
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
-    if created_id.is_none() {
+    let created = upsert_video(
+        &state,
+        user.user_id(),
+        NewVideo {
+            id: &video_id,
+            recording_mode,
+            is_screenshot,
+            name: explicit_name.as_deref(),
+            duration_secs: query.duration_in_secs,
+            width: query.width,
+            height: query.height,
+            fps: query.fps,
+        },
+    )
+    .await?;
+    if !created {
         return Err(ApiError::Forbidden);
     }
 

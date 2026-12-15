@@ -9,10 +9,6 @@ use crate::routes::ui::{self, LOGO_SVG};
 use crate::state::AppState;
 use crate::storage;
 
-pub async fn blank() -> Html<&'static str> {
-    Html("")
-}
-
 pub async fn video(
     State(state): State<Arc<AppState>>,
     Path(video_id): Path<String>,

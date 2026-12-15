@@ -1,22 +1,49 @@
+# cap-server + Postgres. Quickest start: `./scripts/setup.sh` writes .env and
+# runs this. By hand: copy .env.example to .env, set SIGN_SECRET and
+# POSTGRES_PASSWORD, then `docker compose up -d`.
+#
+# Already have Postgres? Set DATABASE_URL in .env and start only the server:
+#   docker compose up -d --no-deps cap-server
 services:
   cap-server:
     image: ghcr.io/lawrence-millard/cap-rust:latest
-    # To build locally instead of pulling the published image:
+    # To build from this checkout instead of pulling the published image:
     # build: .
     restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
     ports:
-      - "8080:8080"
+      - "${CAP_BIND:-127.0.0.1}:${CAP_PORT:-8080}:8080"
     environment:
-      DATABASE_URL: ${DATABASE_URL}
-      WEB_URL: ${WEB_URL}
+      DATABASE_URL: ${DATABASE_URL:-postgres://cap:${POSTGRES_PASSWORD}@postgres:5432/cap}
+      WEB_URL: ${WEB_URL:-http://localhost:8080}
+      SIGN_SECRET: ${SIGN_SECRET:?set SIGN_SECRET in .env (openssl rand -hex 32)}
       CAP_SIGNUPS: ${CAP_SIGNUPS:-false}
-      SIGN_SECRET: ${SIGN_SECRET}
+      CAP_PLAN_UPGRADED: ${CAP_PLAN_UPGRADED:-true}
+      VIDEO_DEFAULT_PUBLIC: ${VIDEO_DEFAULT_PUBLIC:-true}
+      CORS_ORIGINS: ${CORS_ORIGINS:-}
       STORAGE_DIR: /data
       PORT: 8080
-      RUST_LOG: info
+      RUST_LOG: ${RUST_LOG:-info}
     volumes:
       - cap-data:/data
 
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: cap
+      POSTGRES_USER: cap
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cap -d cap"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    volumes:
+      - cap-db:/var/lib/postgresql/data
+
 volumes:
   cap-data:
-    driver: local
+  cap-db:

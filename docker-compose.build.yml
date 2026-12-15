@@ -1,0 +1,6 @@
+# Build cap-server from this checkout instead of pulling the published image:
+#   docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
+services:
+  cap-server:
+    build: .
+    image: cap-server:local

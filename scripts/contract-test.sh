@@ -226,5 +226,25 @@ RESP=$(curl -s "$BASE/api/changelog?origin=cap")
 check "changelog posts" "[]" "$RESP"
 
 echo ""
+echo "== setup page and Cap CLI (/api/v1) =="
+
+CODE=$(curl -s -o /tmp/body -w "%{http_code}" "$BASE/")
+check "home page" "200" "$CODE"
+grep -q "Connect Cap Desktop" /tmp/body && check "home page connect steps" "found" "found" || check "home page connect steps" "found" "missing"
+
+CODE=$(curl -s -o /tmp/body -w "%{http_code}" "$BASE/api/v1/caps")
+check "v1 caps without token" "401" "$CODE"
+check "v1 error code" "AUTH_REQUIRED" "$(json_get code < /tmp/body)"
+
+RESP=$(curl -s -H "Authorization: Bearer $API_KEY" "$BASE/api/v1/auth/status")
+check "v1 status with desktop key" "legacy" "$(echo "$RESP" | json_get tokenKind)"
+
+CODE=$(curl -s -o /dev/null -w "%{http_code}" "$BASE/cli/authorize?client_id=cap-cli&redirect_uri=https%3A%2F%2Fevil.example%2Fcallback&response_type=code&state=x&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256&scope=caps%3Aread")
+check "cli authorize rejects non-loopback callback" "400" "$CODE"
+
+CODE=$(curl -s -o /dev/null -w "%{http_code}" "$BASE/cli/authorize?client_id=cap-cli&redirect_uri=http%3A%2F%2F127.0.0.1%3A5000%2Fcallback&response_type=code&state=x&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256&scope=caps%3Aread")
+check "cli authorize page" "200" "$CODE"
+
+echo ""
 echo "PASS=$PASS FAIL=$FAIL"
 [[ $FAIL -eq 0 ]]

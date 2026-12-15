@@ -276,6 +276,25 @@ pub async fn register_user(
     }
 }
 
+/// Replace an account's password (used by `cap-server user reset-password`).
+pub async fn set_password(db: &PgPool, username: &str, password: &str) -> Result<(), ApiError> {
+    validate_password_length(password)?;
+    let password_hash = hash_password(password).await?;
+    let updated = sqlx::query("UPDATE users SET password_hash = $2 WHERE username = $1")
+        .bind(username.trim())
+        .bind(&password_hash)
+        .execute(db)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    if updated.rows_affected() == 0 {
+        return Err(ApiError::BadRequest(format!(
+            "no account named `{}`",
+            username.trim()
+        )));
+    }
+    Ok(())
+}
+
 /// Authenticate username/password against the stored Argon2 hash.
 pub async fn login_user(db: &PgPool, username: &str, password: &str) -> Result<String, ApiError> {
     let username = username.trim();
