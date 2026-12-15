@@ -995,6 +995,7 @@ async fn gpui_desktop_reserves_ids_and_requires_existing() {
     assert_eq!(status, StatusCode::OK);
     let id = reserved["id"].as_str().unwrap().to_string();
     assert_eq!(id.len(), 15);
+    assert!(cap_server::routes::desktop::is_cap_video_id(&id));
 
     let (status, body) = call(
         &app,
@@ -1010,7 +1011,7 @@ async fn gpui_desktop_reserves_ids_and_requires_existing() {
     let (status, created) = call(
         &app,
         "GET",
-        &format!("/api/desktop/video/create?recordingMode=desktopMP4&videoId={id}&createWithId=true&name=Demo%20take"),
+        &format!("/api/desktop/video/create?recordingMode=desktopMP4&videoId={id}&createWithId=true&name=Demo%20take&durationInSecs=12.5&width=1920&height=1080&fps=30"),
         Some(&auth),
         None,
     )
@@ -1036,6 +1037,45 @@ async fn gpui_desktop_reserves_ids_and_requires_existing() {
         video["name"], "Demo take",
         "re-create must keep the name: {video}"
     );
+    assert_eq!(video["duration"], 12.5);
+    assert_eq!(video["width"], 1920);
+    assert_eq!(video["height"], 1080);
+    assert_eq!(video["fps"], 30.0);
+
+    let (status, body) = call(
+        &app,
+        "GET",
+        "/api/desktop/video/create?recordingMode=desktopMP4&videoId=not-a-cap-id&createWithId=true",
+        Some(&auth),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"], "invalid_video_id");
+
+    // Legacy UUID ids still work on a retry, even with createWithId.
+    let legacy = uuid::Uuid::new_v4().to_string();
+    for suffix in ["", "&createWithId=true&requireExisting=true"] {
+        let (status, _) = call(
+            &app,
+            "GET",
+            &format!("/api/desktop/video/create?recordingMode=desktopMP4&videoId={legacy}{suffix}"),
+            Some(&auth),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+    }
+    let (other_key, _, _) = register(&app, "other-gpui").await;
+    let (status, _) = call(
+        &app,
+        "GET",
+        &format!("/api/desktop/video/create?videoId={id}&createWithId=true"),
+        Some(&format!("Bearer {other_key}")),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
 
     let (status, _) = call(
         &app,
@@ -1130,6 +1170,118 @@ async fn gpui_sign_in_state_is_validated_and_echoed() {
         .unwrap();
     let location = resp.headers().get("location").unwrap().to_str().unwrap();
     assert!(location.starts_with("cap-desktop://signin?"), "{location}");
+}
+
+#[tokio::test]
+#[ignore]
+async fn gpui_desktop_side_endpoints() {
+    let app = app().await;
+    let (api_key, _, _) = register(&app, "gpuiside").await;
+    let auth = format!("Bearer {api_key}");
+    let boundary = "capboundary";
+    let multipart = format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"log\"\r\n\r\nhello\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"os\"\r\n\r\nmacos\r\n--{boundary}--\r\n"
+    );
+    for token in [None, Some(auth.as_str())] {
+        let mut request = Request::builder()
+            .method("POST")
+            .uri("/api/desktop/logs")
+            .header(
+                CONTENT_TYPE,
+                format!("multipart/form-data; boundary={boundary}"),
+            );
+        if let Some(token) = token {
+            request = request.header(AUTHORIZATION, token);
+        }
+        let response = app
+            .clone()
+            .oneshot(request.body(Body::from(multipart.clone())).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+    let (status, shot) = call(
+        &app,
+        "GET",
+        "/api/desktop/video/create?isScreenshot=true",
+        Some(&auth),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, result) = call(
+        &app,
+        "POST",
+        "/api/desktop/screenshot/replaced",
+        Some(&auth),
+        Some(serde_json::json!({"videoId": shot["id"]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(result["invalidated"], false);
+    let (status, capabilities) = call(
+        &app,
+        "GET",
+        "/api/desktop/meetings/capabilities",
+        Some(&auth),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    for feature in ["transcription", "notes", "noteSharing"] {
+        assert_eq!(capabilities[feature], false);
+    }
+    for uri in [
+        "/api/desktop/storage/integrations",
+        "/api/desktop/s3/config/get",
+    ] {
+        let (status, result) = call(&app, "GET", uri, Some(&auth), None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(result["managedByOrganization"]["name"].is_string());
+    }
+    for (method, uri) in [
+        ("POST", "/api/desktop/s3/config"),
+        ("POST", "/api/desktop/s3/config/test"),
+        ("DELETE", "/api/desktop/s3/config/delete"),
+        ("POST", "/api/desktop/storage/set-active"),
+        ("POST", "/api/desktop/storage/google-drive/connect"),
+        ("DELETE", "/api/desktop/storage/google-drive/disconnect"),
+    ] {
+        let (status, result) =
+            call(&app, method, uri, Some(&auth), Some(serde_json::json!({}))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{uri}");
+        assert_eq!(result["error"], "storage_managed_by_server");
+        let (status, _) = call(&app, method, uri, None, None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{uri}");
+    }
+}
+
+#[tokio::test]
+#[ignore]
+async fn gpui_plan_reports_recording_limit_for_both_plans() {
+    for upgraded in [true, false] {
+        let mut config = test_config();
+        config.plan_upgraded = upgraded;
+        let app = app_with_config(config).await;
+        let (key, _, _) = register(&app, "gpuiplan").await;
+        let auth = format!("Bearer {key}");
+        let (status, plan) = call(
+            &app,
+            "GET",
+            "/api/desktop/plan?videoId=0123456789abcdf",
+            Some(&auth),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(plan["upgraded"], upgraded);
+        assert_eq!(plan["recording_limit_applies"], !upgraded);
+        for uri in ["/api/desktop/plan", "/api/desktop/plan?videoId="] {
+            let (status, plan) = call(&app, "GET", uri, Some(&auth), None).await;
+            assert_eq!(status, StatusCode::OK);
+            assert!(plan.get("recording_limit_applies").is_none());
+        }
+    }
 }
 
 fn ffmpeg_available() -> bool {

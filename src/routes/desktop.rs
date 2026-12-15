@@ -1,10 +1,11 @@
 use axum::extract::{Query, State};
+use axum::http::StatusCode;
 use axum::response::Json;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
-use crate::auth::CurrentUser;
+use crate::auth::{CurrentUser, OptionalUser};
 use crate::error::ApiError;
 use crate::routes::upload::{self, get_now};
 use crate::routes::videos::delete_owned_video;
@@ -26,16 +27,24 @@ const VIDEO_ID_LEN: usize = 15;
 
 /// A Cap-style 15-character video id.
 pub fn new_video_id() -> String {
-    let random = uuid::Uuid::new_v4();
-    let more = uuid::Uuid::new_v4();
-    random
-        .as_bytes()
+    use argon2::password_hash::rand_core::{OsRng, RngCore};
+    let mut bytes = [0u8; VIDEO_ID_LEN];
+    OsRng.fill_bytes(&mut bytes);
+    bytes
         .iter()
-        .chain(more.as_bytes())
-        .take(VIDEO_ID_LEN)
         .map(|b| VIDEO_ID_ALPHABET[(b & 31) as usize] as char)
         .collect()
 }
+
+pub fn is_cap_video_id(id: &str) -> bool {
+    id.len() == VIDEO_ID_LEN && id.bytes().all(|b| VIDEO_ID_ALPHABET.contains(&b))
+}
+
+fn flag(value: Option<&str>) -> bool {
+    matches!(value, Some("true") | Some("1"))
+}
+
+const STORAGE_MANAGER_NAME: &str = "your Cap server";
 
 fn default_video_name(is_screenshot: bool) -> String {
     let kind = if is_screenshot {
@@ -88,11 +97,26 @@ pub async fn user_profile(user: CurrentUser) -> Json<Value> {
     }))
 }
 
-pub async fn plan(_user: CurrentUser, State(state): State<Arc<AppState>>) -> Json<Value> {
-    Json(json!({
-        "upgraded": state.config.plan_upgraded,
-        "stripeSubscriptionStatus": if state.config.plan_upgraded { Some("active") } else { None },
-    }))
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlanQuery {
+    pub video_id: Option<String>,
+}
+
+pub async fn plan(
+    _user: CurrentUser,
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<PlanQuery>,
+) -> Json<Value> {
+    let upgraded = state.config.plan_upgraded;
+    let mut body = json!({
+        "upgraded": upgraded,
+        "stripeSubscriptionStatus": if upgraded { Some("active") } else { None },
+    });
+    if query.video_id.is_some_and(|id| !id.is_empty()) {
+        body["recording_limit_applies"] = json!(!upgraded);
+    }
+    Json(body)
 }
 
 pub async fn organizations(_user: CurrentUser) -> Json<Value> {
@@ -110,14 +134,14 @@ pub async fn s3_config_get(state: State<Arc<AppState>>, _user: CurrentUser) -> J
             "region": "auto",
         },
         "source": "default",
-        "managedByOrganization": null,
+        "managedByOrganization": { "name": STORAGE_MANAGER_NAME },
     }))
 }
 
 pub async fn storage_integrations(_user: CurrentUser) -> Json<Value> {
     Json(json!({
         "activeProvider": "s3",
-        "managedByOrganization": null,
+        "managedByOrganization": { "name": STORAGE_MANAGER_NAME },
         "googleDrive": {
             "id": null,
             "connected": false,
@@ -159,16 +183,23 @@ pub async fn video_create(
         }
     }
 
-    if query.video_id.is_some() && query.require_existing.as_deref() == Some("true") {
+    if query.video_id.is_some() {
         let exists = sqlx::query_scalar::<_, String>("SELECT owner_id FROM videos WHERE id = $1")
             .bind(&video_id)
             .fetch_optional(&state.db)
             .await
             .map_err(|e| ApiError::Internal(e.to_string()))?;
         match exists {
-            None => return Err(ApiError::VideoNotFound),
+            None if flag(query.require_existing.as_deref()) => {
+                return Err(ApiError::VideoNotFound);
+            }
             Some(owner) if owner != user.user_id() => return Err(ApiError::Forbidden),
             Some(_) => {}
+            // Existing videos may still have legacy UUID ids.
+            None if flag(query.create_with_id.as_deref()) && !is_cap_video_id(&video_id) => {
+                return Err(ApiError::BadRequest("invalid_video_id".into()));
+            }
+            None => {}
         }
     }
 
@@ -367,11 +398,33 @@ pub async fn feedback(
     Json(json!({"success": true}))
 }
 
-pub async fn logs(
-    _user: CurrentUser,
-    axum::extract::Form(_form): axum::extract::Form<serde_json::Value>,
-) -> Json<Value> {
-    Json(json!({"success": true}))
+/// Desktop sends multipart logs, including when signed out. Do not retain them.
+pub async fn logs(_user: OptionalUser) -> Json<Value> {
+    Json(json!({"success": true, "message": "Logs uploaded successfully"}))
+}
+
+/// Desktop storage is configured on the server, not in the client.
+pub async fn storage_managed(_user: CurrentUser) -> (StatusCode, Json<Value>) {
+    (
+        StatusCode::FORBIDDEN,
+        Json(json!({
+            "error": "storage_managed_by_server",
+            "message": "Storage is configured on this Cap server (STORAGE_BACKEND), not from Cap Desktop.",
+        })),
+    )
+}
+
+pub async fn meetings_capabilities(_user: CurrentUser) -> Json<Value> {
+    Json(json!({
+        "transcription": false,
+        "notes": false,
+        "noteSharing": false,
+        "limits": {
+            "maxClipSeconds": 120,
+            "maxClipBytes": 4_000_000,
+            "maxTranscriptChars": 400_000,
+        },
+    }))
 }
 
 #[cfg(test)]
@@ -397,5 +450,14 @@ mod tests {
             assert!(id.bytes().all(|b| super::VIDEO_ID_ALPHABET.contains(&b)));
         }
         assert_ne!(super::new_video_id(), super::new_video_id());
+    }
+
+    #[test]
+    fn cap_video_id_rejects_other_shapes() {
+        assert!(!super::is_cap_video_id("0123456789abcdi"));
+        assert!(!super::is_cap_video_id("0123456789abcd"));
+        assert!(!super::is_cap_video_id(
+            "6f1b2c4e-0000-4000-8000-000000000000"
+        ));
     }
 }

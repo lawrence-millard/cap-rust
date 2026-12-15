@@ -93,15 +93,19 @@ authenticated collaboration routes accept a JWT or API key.
 | `POST` | `/api/public/videos/{videoId}/access/unlock` | Unlock password recording for 15 minutes |
 | `GET`, `DELETE` | `/api/api-keys`, `/api/api-keys/{keyId}` | List and revoke caller's API keys |
 | `GET` | `/api/desktop/user/profile`, `/plan`, `/organizations`, `/s3/config/get`, `/storage/integrations` | Desktop compatibility data; organizations are empty and storage config points Desktop at this server |
-| `GET`, `DELETE`, `POST` | `/api/desktop/video/create`, `/video/status`, `/video/delete`, `/video/progress` | Desktop video lifecycle |
-| `POST` | `/api/desktop/feedback`, `/logs` | Authenticated compatibility sinks; payloads are not retained |
+| `GET`, `DELETE`, `POST` | `/api/desktop/video/new-id`, `/video/create`, `/video/status`, `/video/delete`, `/video/progress` | Desktop video lifecycle (reserved ids, `createWithId`, `requireExisting`) |
+| `POST` | `/api/desktop/feedback`, `/logs` | Compatibility sinks (logs: multipart, auth optional); payloads are not retained |
+| `POST` | `/api/desktop/screenshot/replaced` | Screenshot re-upload notice |
+| `GET` | `/api/desktop/meetings/capabilities` | Reports cloud meeting AI as unavailable |
+| `POST`, `DELETE` | `/api/desktop/s3/config`, `/s3/config/test`, `/s3/config/delete`, `/storage/set-active`, `/storage/google-drive/*` | Refused: storage is configured on the server |
 | `POST` | `/api/upload/signed`, `/signed/batch` | Signed local upload URLs |
 | `POST` | `/api/upload/multipart/initiate`, `/presign-part`, `/complete`, `/abort` | Local multipart lifecycle |
 | `POST` | `/api/upload/recording-complete` | Queue Instant Mode mux; with `verification`, verify the upload and return the receipt Cap Desktop needs before deleting its local copy |
-| `GET` | `/api/desktop/video/new-id` | Reserve a Cap-style video id before recording |
-| `POST` | `/api/desktop/screenshot/replaced` | Screenshot re-upload notice (no CDN to purge) |
 | `GET` | `/api/playlist` | Public MP4 redirect or generated segment playlist |
 | `GET` | `/api/changelog`, `/changelog/status` | Empty/no-update Desktop compatibility responses |
+
+Full endpoint-by-endpoint status against upstream Cap, and what is next:
+[docs/CAP-COMPAT.md](docs/CAP-COMPAT.md).
 
 ## Limits
 

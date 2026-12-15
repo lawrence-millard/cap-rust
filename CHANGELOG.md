@@ -3,6 +3,20 @@
 All notable changes are documented here. This project follows Semantic
 Versioning.
 
+## [Unreleased]
+
+### Fixed
+
+- Desktop logs accept multipart uploads with optional authentication.
+- Reserved ids are validated only for new records, preserving legacy UUID retries.
+
+### Added
+
+- The plan check returns `recording_limit_applies` when given a video id.
+- Desktop storage is reported as server-managed; client writes return 403.
+- Meetings capabilities explicitly report all cloud AI features disabled.
+- The desktop endpoint matrix in [docs/CAP-COMPAT.md](docs/CAP-COMPAT.md).
+
 ## [1.1.0] - 2026-12-15
 
 Compatibility with the current Cap Desktop (the Rust/GPUI app in

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Wire-compatibility contract test for cap-server.
 # Simulates the exact requests Cap Desktop makes, using the shapes from
-# packages/web-api-contract/src/desktop.ts and apps/desktop/src-tauri/src/api.rs.
+# packages/web-api-contract/src/desktop.ts and Cap Desktop's GPUI client
+# (apps/desktop-gpui/src/{auth,upload,diagnostics}.rs in CapSoftware/Cap).
 set -euo pipefail
 
 BASE="${BASE:-http://localhost:8080}"
@@ -134,6 +135,48 @@ NEW_ID_RESP=$(curl -s -H "Authorization: Bearer $API_KEY" "$BASE/api/desktop/vid
 check "video new-id" "1" "$(echo "$NEW_ID_RESP" | json_get id | grep -cE '^[0-9abcdefghjkmnpqrstvwxyz]{15}$' | tr -d ' ')"
 # user_id should be the registered user's uuid, not the legacy u_single_user
 [[ "$USER_ID" == "$(echo "$RESP" | json_get user_id)" ]] && check "video create user_id" "matches" "matches" || check "video create user_id" "matches" "mismatch"
+
+echo ""
+echo "== Cap Desktop (GPUI) =="
+
+# Sign-in state probe: malformed state => 400, well-formed => page
+CODE=$(curl -s -o /dev/null -w "%{http_code}" "$BASE/api/desktop/session/request?type=api_key&state=x")
+check "session state probe malformed" "400" "$CODE"
+CODE=$(curl -s -o /dev/null -w "%{http_code}" "$BASE/api/desktop/session/request?type=api_key&state=abcdefghijklmnopqrstuvwxyz012345")
+check "session state probe well-formed" "200" "$CODE"
+
+RESP=$(curl -s -H "Authorization: Bearer $API_KEY" "$BASE/api/desktop/video/new-id")
+RESERVED_ID=$(echo "$RESP" | json_get id)
+check "new-id format" "1" "$(echo -n "$RESERVED_ID" | grep -cE '^[0-9abcdefghjkmnpqrstvwxyz]{15}$' | tr -d ' ')"
+
+CODE=$(curl -s -o /dev/null -w "%{http_code}" -H "Authorization: Bearer $API_KEY" \
+  "$BASE/api/desktop/video/create?recordingMode=desktopMP4&videoId=$RESERVED_ID&createWithId=true&requireExisting=true")
+check "create requireExisting missing" "404" "$CODE"
+
+RESP=$(curl -s -H "Authorization: Bearer $API_KEY" \
+  "$BASE/api/desktop/video/create?recordingMode=desktopMP4&videoId=$RESERVED_ID&createWithId=true&name=gpui")
+check "create with reserved id" "$RESERVED_ID" "$(echo "$RESP" | json_get id)"
+SHARE_URL=$(echo "$RESP" | json_get share_url)
+case "$SHARE_URL" in
+  http*"/s/$RESERVED_ID") check "create share_url" "ok" "ok" ;;
+  *) check "create share_url" "<WEB_URL>/s/$RESERVED_ID" "$SHARE_URL" ;;
+esac
+
+RESP=$(curl -s -H "Authorization: Bearer $API_KEY" "$BASE/api/desktop/plan?videoId=$RESERVED_ID")
+check "plan recording_limit_applies" "false" "$(echo "$RESP" | json_get recording_limit_applies)"
+
+CODE=$(curl -s -o /dev/null -w "%{http_code}" -F log=hello -F os=linux -F version=0.0.0 -F context=contract "$BASE/api/desktop/logs")
+check "logs multipart (no auth)" "200" "$CODE"
+
+CODE=$(curl -s -o /dev/null -w "%{http_code}" -H "Authorization: Bearer $API_KEY" \
+  --data-urlencode "feedback=contract" -d os=linux -d version=0.0.0 "$BASE/api/desktop/feedback")
+check "feedback form" "200" "$CODE"
+
+RESP=$(curl -s -H "Authorization: Bearer $API_KEY" "$BASE/api/desktop/meetings/capabilities")
+check "meetings capabilities notes" "false" "$(echo "$RESP" | json_get notes)"
+
+CODE=$(curl -s -o /dev/null -w "%{http_code}" -H "Authorization: Bearer $API_KEY" -X DELETE "$BASE/api/desktop/video/delete?videoId=$RESERVED_ID")
+check "reserved video delete" "200" "$CODE"
 
 echo ""
 echo "== single-part upload (signed) =="

@@ -41,25 +41,26 @@ playback never serves a partial file.
 | `GET/POST /api/desktop/session/request` | done (1.1) | `state` validated and echoed; deep-link page for `platform=desktop` is a plain redirect here |
 | `GET /api/desktop/user/profile` | partial | `imageUrl` is always null |
 | `GET /api/desktop/user/profile/image` | gap | only fetched when `imageUrl` is set, so unused today |
-| `GET /api/desktop/plan` | done | `CAP_PLAN_UPGRADED` |
+| `GET /api/desktop/plan` | done | `CAP_PLAN_UPGRADED`; `recording_limit_applies` when `videoId` is supplied |
 | `GET /api/desktop/organizations` | partial | always `[]` |
 | `POST /api/desktop/subscribe` | out of scope | Stripe checkout |
-| `POST /api/desktop/feedback`, `/logs` | done | accepted, not stored |
+| `POST /api/desktop/feedback`, `/logs` | done | accepted, not stored; logs accept multipart with optional auth |
 | `GET /api/changelog`, `/changelog/status` | done | empty |
 
 ## Storage settings in Desktop
 
 | Route | Status | Notes |
 | --- | --- | --- |
-| `GET /api/desktop/s3/config/get` | done | points Desktop at this server |
-| `POST /api/desktop/s3/config`, `/test`, `/delete` | gap | Desktop settings page can't save a custom bucket; server-wide `STORAGE_BACKEND=s3` is the supported path |
-| `GET /api/desktop/storage/integrations` | done | Google Drive reported disconnected |
-| `POST /api/desktop/storage/set-active`, `google-drive/*` | out of scope | Google Drive OAuth |
+| `GET /api/desktop/s3/config/get` | done | points Desktop at this server; storage reported as server-managed |
+| `POST /api/desktop/s3/config`, `/test`; `DELETE /delete` | compatible stub | 403 `storage_managed_by_server`; use server-wide `STORAGE_BACKEND=s3` |
+| `GET /api/desktop/storage/integrations` | done | server-managed; Google Drive reported disconnected |
+| `POST /api/desktop/storage/set-active`, `google-drive/*` | compatible stub | 403 `storage_managed_by_server` |
 
 ## Cap AI / meetings
 
-`/api/desktop/meetings/{capabilities,notes,ask,share,transcribe}` are gaps.
-Desktop hides Cap AI when `capabilities` 404s. A self-hosted version would need
+`GET /api/desktop/meetings/capabilities` reports all features disabled.
+`/api/desktop/meetings/{notes,ask,share,transcribe}` remain gaps.
+A self-hosted version would need
 a pluggable transcription + LLM backend (e.g. whisper.cpp + an OpenAI-compatible
 endpoint); proposed as its own milestone.
 
