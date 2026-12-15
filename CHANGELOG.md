@@ -3,6 +3,38 @@
 All notable changes are documented here. This project follows Semantic
 Versioning.
 
+## [1.1.0] - 2026-12-15
+
+Compatibility with the current Cap Desktop (the Rust/GPUI app in
+CapSoftware/Cap, checked at upstream commit `6dda0f6`, 2026-12-14). See
+[docs/UPSTREAM_PARITY.md](docs/UPSTREAM_PARITY.md) for the full gap list.
+
+### Added
+
+- `GET /api/desktop/video/new-id`: Cap-style 15-character ids, reserved before
+  the record exists.
+- `video/create`: `createWithId`, `requireExisting` (404 `Video not found` when
+  the owner deleted the recording), `share_url` in the response, and Cap-style
+  dated default names.
+- Upload verification: part uploads return an `ETag`, multipart complete returns
+  `objectIdentity`, and `recording-complete` with a `verification` body verifies
+  MP4 and Instant Mode outputs (size, content hash, manifest hash, duration,
+  audio, full decode) in the background and returns the receipt Cap Desktop
+  requires before it deletes local recordings. Mismatches answer 409
+  `reupload-required`.
+- `POST /api/desktop/screenshot/replaced`.
+- Sign-in `state` validation (400 when malformed) and echo on the callback.
+- `FFPROBE_PATH` (defaults to `ffprobe` beside `FFMPEG_PATH`).
+
+### Fixed
+
+- Re-creating an existing recording no longer overwrites its name or metadata
+  with defaults when Desktop omits them.
+- Desktop sign-in without a callback port (deep-link flow) no longer fails with
+  `invalid port`.
+- Missing-recording responses on upload routes say `Video not found`, which
+  Cap Desktop uses to tell a deleted recording from an outage.
+
 ## [1.0.1] - 2026-08-10
 
 ### Fixed

@@ -190,6 +190,7 @@ mod tests {
             port: 8080,
             sign_secret: "test-secret-test-secret".into(),
             ffmpeg_path: "ffmpeg".into(),
+            ffprobe_path: "ffprobe".into(),
             plan_upgraded: true,
             db_max_connections: 5,
             storage_backend: crate::config::StorageBackend::Local,

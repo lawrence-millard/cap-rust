@@ -28,6 +28,7 @@ fn test_config() -> Config {
         port: 8080,
         sign_secret: "test-secret-test-secret-test-secret".into(),
         ffmpeg_path: "ffmpeg".into(),
+        ffprobe_path: "ffprobe".into(),
         plan_upgraded: true,
         db_max_connections: 5,
         storage_backend: cap_server::config::StorageBackend::Local,
@@ -956,4 +957,358 @@ async fn private_media_uses_private_cache_control() {
             .and_then(|v| v.to_str().ok()),
         Some("private, no-store")
     );
+}
+
+async fn call(
+    app: &axum::Router,
+    method: &str,
+    uri: &str,
+    auth: Option<&str>,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let mut request = Request::builder().method(method).uri(uri);
+    if let Some(auth) = auth {
+        request = request.header(AUTHORIZATION, auth);
+    }
+    let request = match body {
+        Some(body) => request
+            .header(CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string())),
+        None => request.body(Body::empty()),
+    }
+    .unwrap();
+    let resp = app.clone().oneshot(request).await.unwrap();
+    let status = resp.status();
+    let text = body_text(resp).await;
+    (status, serde_json::from_str(&text).unwrap_or(Value::Null))
+}
+
+#[tokio::test]
+#[ignore]
+async fn gpui_desktop_reserves_ids_and_requires_existing() {
+    let app = app().await;
+    let (api_key, _, _) = register(&app, "gpui").await;
+    let auth = format!("Bearer {api_key}");
+
+    let (status, reserved) =
+        call(&app, "GET", "/api/desktop/video/new-id", Some(&auth), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let id = reserved["id"].as_str().unwrap().to_string();
+    assert_eq!(id.len(), 15);
+
+    let (status, body) = call(
+        &app,
+        "GET",
+        &format!("/api/desktop/video/create?recordingMode=desktopMP4&videoId={id}&createWithId=true&requireExisting=true"),
+        Some(&auth),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body["error"], "Video not found");
+
+    let (status, created) = call(
+        &app,
+        "GET",
+        &format!("/api/desktop/video/create?recordingMode=desktopMP4&videoId={id}&createWithId=true&name=Demo%20take"),
+        Some(&auth),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(created["id"], id.as_str());
+    assert_eq!(
+        created["share_url"],
+        format!("http://test.local/s/{id}").as_str()
+    );
+
+    let (status, _) = call(
+        &app,
+        "GET",
+        &format!("/api/desktop/video/create?recordingMode=desktopMP4&videoId={id}&createWithId=true&requireExisting=true"),
+        Some(&auth),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, video) = call(&app, "GET", &format!("/api/videos/{id}"), Some(&auth), None).await;
+    assert_eq!(
+        video["name"], "Demo take",
+        "re-create must keep the name: {video}"
+    );
+
+    let (status, _) = call(
+        &app,
+        "POST",
+        "/api/desktop/screenshot/replaced",
+        Some(&auth),
+        Some(serde_json::json!({ "videoId": id })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, body) = call(
+        &app,
+        "POST",
+        "/api/desktop/screenshot/replaced",
+        Some(&auth),
+        Some(serde_json::json!({ "videoId": "missing" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body["error"], "Video not found");
+}
+
+#[tokio::test]
+#[ignore]
+async fn gpui_sign_in_state_is_validated_and_echoed() {
+    let app = app().await;
+    let (status, _) = call(
+        &app,
+        "GET",
+        "/api/desktop/session/request?type=api_key&state=x",
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let state = "abcdefghijklmnopqrstuvwxyz012345";
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!(
+                    "/api/desktop/session/request?type=api_key&port=4280&platform=web&state={state}"
+                ))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let page = body_text(resp).await;
+    assert!(page.contains(&format!(r#"name="state" value="{state}""#)));
+
+    let username = format!("st-{}", &uuid::Uuid::new_v4().to_string()[..8]);
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/desktop/session/request")
+                .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(format!(
+                    "action=register&username={username}&password=test1234&port=4280&state={state}"
+                )))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let location = resp
+        .headers()
+        .get("location")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert!(location.starts_with("http://127.0.0.1:4280/?type=api_key&api_key="));
+    assert!(location.ends_with(&format!("&state={state}")), "{location}");
+
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/desktop/session/request")
+                .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Body::from(format!(
+                    "action=login&username={username}&password=test1234&port=0"
+                )))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let location = resp.headers().get("location").unwrap().to_str().unwrap();
+    assert!(location.starts_with("cap-desktop://signin?"), "{location}");
+}
+
+fn ffmpeg_available() -> bool {
+    ["ffmpeg", "ffprobe"].iter().all(|tool| {
+        std::process::Command::new(tool)
+            .arg("-version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+    })
+}
+
+async fn wait_for_verification(
+    app: &axum::Router,
+    auth: &str,
+    body: &Value,
+) -> (StatusCode, Value) {
+    for _ in 0..300 {
+        let (status, response) = call(
+            app,
+            "POST",
+            "/api/upload/recording-complete",
+            Some(auth),
+            Some(body.clone()),
+        )
+        .await;
+        if response["status"] != "verifying" {
+            return (status, response);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    panic!("verification did not finish");
+}
+
+#[tokio::test]
+#[ignore]
+async fn gpui_mp4_upload_is_verified_before_desktop_deletes_it() {
+    if !ffmpeg_available() {
+        eprintln!("skipping: ffmpeg/ffprobe not installed");
+        return;
+    }
+    let app = app().await;
+    let (api_key, _, _) = register(&app, "verify").await;
+    let auth = format!("Bearer {api_key}");
+
+    let (_, reserved) = call(&app, "GET", "/api/desktop/video/new-id", Some(&auth), None).await;
+    let id = reserved["id"].as_str().unwrap().to_string();
+    let (status, _) = call(
+        &app,
+        "GET",
+        &format!(
+            "/api/desktop/video/create?recordingMode=desktopMP4&videoId={id}&createWithId=true"
+        ),
+        Some(&auth),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let dir = std::env::temp_dir().join(format!("cap-verify-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mp4 = dir.join("take.mp4");
+    let made = std::process::Command::new("ffmpeg")
+        .args([
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=duration=2:size=160x120:rate=10",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=duration=2",
+            "-shortest",
+            "-c:v",
+            "mpeg4",
+            "-c:a",
+            "aac",
+        ])
+        .arg(&mp4)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let bytes = std::fs::read(&mp4).unwrap();
+
+    let (status, initiated) = call(
+        &app,
+        "POST",
+        "/api/upload/multipart/initiate",
+        Some(&auth),
+        Some(serde_json::json!({ "videoId": id, "subpath": "result.mp4", "contentType": "video/mp4" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{initiated}");
+    let upload_id = initiated["uploadId"].as_str().unwrap().to_string();
+    let (status, presigned) = call(
+        &app,
+        "POST",
+        "/api/upload/multipart/presign-part",
+        Some(&auth),
+        Some(serde_json::json!({ "videoId": id, "subpath": "result.mp4", "uploadId": upload_id, "partNumber": 1 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{presigned}");
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri(presigned["presignedUrl"].as_str().unwrap())
+                .header(header::CONTENT_LENGTH, bytes.len().to_string())
+                .body(Body::from(bytes.clone()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let etag = resp
+        .headers()
+        .get(header::ETAG)
+        .expect("part upload returns an ETag")
+        .to_str()
+        .unwrap()
+        .trim_matches('"')
+        .to_string();
+    assert!(!etag.is_empty());
+
+    let (status, completed) = call(
+        &app,
+        "POST",
+        "/api/upload/multipart/complete",
+        Some(&auth),
+        Some(serde_json::json!({
+            "videoId": id, "subpath": "result.mp4", "uploadId": upload_id,
+            "parts": [{ "partNumber": 1, "etag": etag, "size": bytes.len() }],
+            "durationInSecs": 2.0, "width": 160, "height": 120, "fps": 10.0
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{completed}");
+    let identity = completed["objectIdentity"].as_str().unwrap().to_string();
+    assert!(identity.starts_with("\"sha256-") && identity.ends_with('"'));
+
+    let request = serde_json::json!({
+        "videoId": id,
+        "verification": {
+            "version": 1,
+            "artifact": { "kind": "mp4", "fileSize": bytes.len(), "duration": 2.0, "objectIdentity": identity },
+            "requiredAudio": true
+        }
+    });
+    let (status, verified) = wait_for_verification(&app, &auth, &request).await;
+    assert_eq!(status, StatusCode::OK, "{verified}");
+    assert_eq!(verified["success"], true);
+    assert_eq!(verified["status"], "verified");
+    let receipt = &verified["verification"];
+    assert_eq!(receipt["videoId"], id.as_str());
+    assert_eq!(receipt["artifact"], request["verification"]["artifact"]);
+    assert_eq!(receipt["fileSize"], bytes.len());
+    assert_eq!(receipt["hasAudio"], true);
+    assert_eq!(receipt["fullDecode"], true);
+    assert_eq!(receipt["requiredAudioVerified"], true);
+
+    let mut wrong = request.clone();
+    wrong["verification"]["artifact"]["objectIdentity"] = Value::from("\"sha256-other\"");
+    let (status, rejected) = wait_for_verification(&app, &auth, &wrong).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{rejected}");
+    assert_eq!(rejected["status"], "reupload-required");
+
+    let (status, missing) = call(
+        &app,
+        "POST",
+        "/api/upload/recording-complete",
+        Some(&auth),
+        Some(serde_json::json!({ "videoId": "nope" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(missing["error"], "Video not found");
+
+    std::fs::remove_dir_all(&dir).ok();
 }

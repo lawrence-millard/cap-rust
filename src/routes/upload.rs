@@ -12,6 +12,7 @@ use crate::auth::CurrentUser;
 use crate::error::ApiError;
 use crate::state::AppState;
 use crate::storage;
+use crate::verification;
 
 const PUT_TTL: i64 = 3600;
 const GET_TTL: i64 = 86400;
@@ -142,6 +143,8 @@ pub struct MultipartAbortRequest {
 #[serde(rename_all = "camelCase")]
 pub struct RecordingCompleteRequest {
     pub video_id: String,
+    #[serde(default)]
+    pub verification: Option<Value>,
 }
 
 /// Resolve the user+video file key for a request, handling both videoId/subpath and deprecated fileKey.
@@ -326,7 +329,7 @@ async fn verify_video_owned(
     match video {
         Some((owner_id, backend)) if owner_id == user_id => Ok(backend),
         Some(_) => Err(ApiError::Forbidden),
-        None => Err(ApiError::NotFound),
+        None => Err(ApiError::VideoNotFound),
     }
 }
 
@@ -581,9 +584,13 @@ pub async fn multipart_complete(
     if let Some(status) = status {
         if status == "completed" {
             let location = get_url(&state, &backend, &key, GET_TTL)?;
-            return Ok(Json(
-                json!({ "location": location, "success": true, "fileKey": key }),
-            ));
+            let identity = local_object_identity(&state, &key).await?;
+            return Ok(Json(json!({
+                "location": location,
+                "success": true,
+                "fileKey": key,
+                "objectIdentity": identity,
+            })));
         }
         if status == "finalizing" {
             return Err(ApiError::BadRequest("upload is finalizing".into()));
@@ -640,11 +647,21 @@ pub async fn multipart_complete(
     let _ = storage::remove_dir_all(&state, &format!("staging/{}", body.upload_id)).await;
 
     let location = get_url(&state, &backend, &key, GET_TTL)?;
+    let identity = local_object_identity(&state, &key).await?;
     Ok(Json(json!({
         "location": location,
         "success": true,
         "fileKey": key,
+        "objectIdentity": identity,
     })))
+}
+
+/// Content identity Cap Desktop records for upload verification.
+async fn local_object_identity(state: &AppState, key: &str) -> Result<String, ApiError> {
+    let path = storage::resolve(state, key)?;
+    verification::file_identity(&path)
+        .await
+        .map_err(|e| ApiError::Internal(format!("could not hash completed upload: {e}")))
 }
 
 /// POST /api/upload/multipart/abort
@@ -713,25 +730,79 @@ pub async fn recording_complete(
     State(state): State<Arc<AppState>>,
     user: CurrentUser,
     axum::extract::Json(body): axum::extract::Json<RecordingCompleteRequest>,
-) -> Result<Json<Value>, ApiError> {
-    let backend = verify_video_owned(&state, user.user_id(), &body.video_id).await?;
+) -> Result<axum::response::Response, ApiError> {
+    use axum::response::IntoResponse;
 
-    let source_row =
-        sqlx::query_scalar::<_, serde_json::Value>("SELECT source FROM videos WHERE id = $1")
-            .bind(&body.video_id)
-            .fetch_one(&state.db)
-            .await
-            .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let backend = verify_video_owned(&state, user.user_id(), &body.video_id).await?;
+    let verification = body
+        .verification
+        .as_ref()
+        .map(verification::Verification::parse)
+        .transpose()?;
+
+    let (source_row, mux_status) = sqlx::query_as::<_, (Option<Value>, Option<String>)>(
+        "SELECT source, mux_status FROM videos WHERE id = $1",
+    )
+    .bind(&body.video_id)
+    .fetch_one(&state.db)
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?;
 
     let source_type = source_row
-        .get("type")
+        .as_ref()
+        .and_then(|s| s.get("type"))
         .and_then(|v| v.as_str())
-        .unwrap_or("desktopMP4");
+        .unwrap_or("desktopMP4")
+        .to_string();
+
+    if let Some(request) = verification {
+        if backend == "s3" {
+            return Ok(Json(json!({ "success": true, "status": "unverifiable" })).into_response());
+        }
+        let output_ready = match (&request.artifact, source_type.as_str()) {
+            (verification::Artifact::Mp4 { .. }, "desktopMP4") => true,
+            (verification::Artifact::Segments { .. }, "desktopMP4") => {
+                if mux_status.as_deref() != Some("complete") {
+                    return Ok((
+                        axum::http::StatusCode::CONFLICT,
+                        Json(json!({
+                            "success": false,
+                            "status": "reupload-required",
+                            "error": "recording is not an Instant Mode recording",
+                        })),
+                    )
+                        .into_response());
+                }
+                true
+            }
+            (verification::Artifact::Segments { .. }, "desktopSegments") => false,
+            _ => {
+                return Ok((
+                    axum::http::StatusCode::CONFLICT,
+                    Json(json!({
+                        "success": false,
+                        "status": "reupload-required",
+                        "error": "upload kind does not match the recording",
+                    })),
+                )
+                    .into_response());
+            }
+        };
+        if output_ready {
+            return Ok(
+                match verification::confirm(&state, user.user_id(), &body.video_id, request).await?
+                {
+                    verification::Outcome::Ok(body) => Json(body).into_response(),
+                    verification::Outcome::Conflict(body) => {
+                        (axum::http::StatusCode::CONFLICT, Json(body)).into_response()
+                    }
+                },
+            );
+        }
+    }
 
     if source_type != "desktopSegments" {
-        return Ok(Json(
-            json!({ "success": true, "status": "already-complete" }),
-        ));
+        return Ok(Json(json!({ "success": true, "status": "already-complete" })).into_response());
     }
 
     if backend == "s3" {
@@ -767,7 +838,7 @@ pub async fn recording_complete(
                 .map_err(|e| ApiError::Internal(e.to_string()))?
                 .flatten()
                 .unwrap_or_else(|| "already-complete".into());
-        return Ok(Json(json!({ "success": true, "status": status })));
+        return Ok(Json(json!({ "success": true, "status": status })).into_response());
     }
 
     let state_bg = state.clone();
@@ -780,7 +851,7 @@ pub async fn recording_complete(
         return Err(ApiError::Internal("server shutting down".into()));
     }
 
-    Ok(Json(json!({ "success": true, "status": "queued" })))
+    Ok(Json(json!({ "success": true, "status": "queued" })).into_response())
 }
 
 /// Reclaims one bounded batch of mux jobs left stale by a stopped process.

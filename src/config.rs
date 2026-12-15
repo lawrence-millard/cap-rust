@@ -19,6 +19,7 @@ pub struct Config {
     pub port: u16,
     pub sign_secret: String,
     pub ffmpeg_path: String,
+    pub ffprobe_path: String,
     pub plan_upgraded: bool,
     pub db_max_connections: u32,
     pub storage_backend: StorageBackend,
@@ -27,6 +28,17 @@ pub struct Config {
     /// Whether newly created recordings are world-readable. Cap Desktop expects
     /// `true` so share links work immediately after upload.
     pub video_default_public: bool,
+}
+
+/// `ffprobe` next to a custom `FFMPEG_PATH` (e.g. `/opt/ff/bin/ffmpeg` ->
+/// `/opt/ff/bin/ffprobe`), otherwise `ffprobe` on `PATH`.
+pub fn default_ffprobe_path(ffmpeg_path: &str) -> String {
+    match ffmpeg_path.strip_suffix("ffmpeg") {
+        Some(prefix) if prefix.is_empty() || prefix.ends_with('/') || prefix.ends_with('\\') => {
+            format!("{prefix}ffprobe")
+        }
+        _ => "ffprobe".into(),
+    }
 }
 
 const WEAK_SIGN_SECRETS: &[&str] = &[
@@ -50,6 +62,8 @@ impl Config {
             .unwrap_or(8080);
         let storage_dir = env::var("STORAGE_DIR").unwrap_or_else(|_| "./data".into());
         let ffmpeg_path = env::var("FFMPEG_PATH").unwrap_or_else(|_| "ffmpeg".into());
+        let ffprobe_path =
+            env::var("FFPROBE_PATH").unwrap_or_else(|_| default_ffprobe_path(&ffmpeg_path));
 
         let sign_secret = env::var("SIGN_SECRET").expect(
             "SIGN_SECRET is required: set it to a long random string, e.g. `openssl rand -hex 32`",
@@ -114,6 +128,7 @@ impl Config {
             port,
             sign_secret,
             ffmpeg_path,
+            ffprobe_path,
             plan_upgraded,
             db_max_connections,
             storage_backend,
@@ -147,5 +162,21 @@ fn strip_db_params(url: &str) -> String {
         }
     } else {
         s
+    }
+}
+
+#[cfg(test)]
+mod ffprobe_tests {
+    use super::default_ffprobe_path;
+
+    #[test]
+    fn ffprobe_follows_custom_ffmpeg_directory() {
+        assert_eq!(default_ffprobe_path("ffmpeg"), "ffprobe");
+        assert_eq!(
+            default_ffprobe_path("/opt/ff/bin/ffmpeg"),
+            "/opt/ff/bin/ffprobe"
+        );
+        assert_eq!(default_ffprobe_path("/usr/bin/ffmpeg-7"), "ffprobe");
+        assert_eq!(default_ffprobe_path("/usr/bin/myffmpeg"), "ffprobe");
     }
 }

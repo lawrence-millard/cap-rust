@@ -8,6 +8,7 @@ pub enum ApiError {
     Unauthorized,
     Forbidden,
     NotFound,
+    VideoNotFound,
     BadRequest(String),
     Internal(String),
 }
@@ -18,6 +19,7 @@ impl fmt::Display for ApiError {
             ApiError::Unauthorized => write!(f, "unauthorized"),
             ApiError::Forbidden => write!(f, "forbidden"),
             ApiError::NotFound => write!(f, "not found"),
+            ApiError::VideoNotFound => write!(f, "Video not found"),
             ApiError::BadRequest(msg) => write!(f, "bad request: {msg}"),
             ApiError::Internal(msg) => write!(f, "internal error: {msg}"),
         }
@@ -30,6 +32,7 @@ impl IntoResponse for ApiError {
             ApiError::Unauthorized => (StatusCode::UNAUTHORIZED, "unauthorized".into()),
             ApiError::Forbidden => (StatusCode::FORBIDDEN, "forbidden".into()),
             ApiError::NotFound => (StatusCode::NOT_FOUND, "not found".into()),
+            ApiError::VideoNotFound => (StatusCode::NOT_FOUND, "Video not found".into()),
             ApiError::BadRequest(m) => (StatusCode::BAD_REQUEST, m),
             ApiError::Internal(m) => {
                 tracing::error!("Internal error: {}", m);
