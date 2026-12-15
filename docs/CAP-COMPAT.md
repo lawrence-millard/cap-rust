@@ -53,17 +53,31 @@ Legend: ✅ implemented, 🟡 compatible stub (desktop degrades cleanly),
 | `POST /api/upload/recording-complete` | ✅ | background MP4/segments verification receipts; see [UPSTREAM_PARITY.md](UPSTREAM_PARITY.md) for limits |
 | `GET /api/changelog`, `/changelog/status` | 🟡 | empty / no update |
 
+## Cap CLI (`apps/cli`) matrix
+
+The CLI signs in with `cap auth login` (browser, OAuth code + PKCE against
+`/cli/authorize`) and then calls `/api/v1`. Legacy `CAP_API_KEY` uploads use the
+Desktop endpoints above and already worked.
+
+| Endpoint | Status | Notes |
+| --- | --- | --- |
+| `GET/POST /cli/authorize` | ✅ | loopback `http://127.0.0.1:<port>/callback` only, `client_id=cap-cli`, S256 only; unsupported scopes dropped |
+| `POST /api/v1/auth/token`, `GET /auth/status`, `POST /auth/revoke` | ✅ | `cap_cli_` tokens, hashed, expire after `JWT_TTL`; Desktop keys report `legacy` |
+| `GET /api/v1/me`, `/organizations` | ✅ / 🟡 | one synthetic `personal` organization |
+| `GET /api/v1/caps`, `/caps/{id}`, `/status`, `/download`; `PATCH`, `DELETE /caps/{id}` | ✅ | offset cursors; transcript/AI states report `unavailable` |
+| `GET /api/v1/operations/{id}` | 🟡 | delete runs synchronously; only `delete_cap` operations exist |
+| `POST /api/v1/uploads`, `/uploads/{id}/complete` | ✅ | signed PUT target for `result.mp4`; size checked on complete |
+| `/caps/{id}/{context,transcript,comments,reactions,password,duplicate,settings,shares,process,unlock}`, `/me/*`, `/spaces`, `/folders`, `/developer/*`, `/analytics` | ⛔ | JSON 404 `NOT_FOUND`; the CLI reports the command as unavailable |
+
 ## Other Cap clients (not covered)
 
-- **Cap CLI** (`apps/cli`): `POST /api/v1/auth/token`, `/api/v1/auth/revoke`,
-  `GET /api/v1/auth/status`, `/api/v1/caps`. Uploads use the desktop endpoints.
 - **Mobile, Chrome extension, Raycast**: own API surfaces (`/api/mobile/*`, ...).
 - **Developer platform** (`/api/developer/*`, `/api/v1/developer/*`) and MCP.
 
 ## Roadmap, highest value first
 
-1. **CLI auth** (`/api/v1/auth/*`, `/api/v1/caps` list): lets `cap` upload to a
-   self-host. Small: reuses API keys.
+1. **More of the CLI**: comments, reactions and password (`/caps/{id}/comments`,
+   `/reactions`, `/password`) map onto features cap-server already has.
 2. **Organizations**: a single implicit org per user so desktop org pickers and
    `orgId` round-trip. Unblocks shared libraries later.
 3. **Instant Mode `recording/prepare`**: the GPUI app can skip re-uploading

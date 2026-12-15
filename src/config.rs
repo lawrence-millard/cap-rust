@@ -50,45 +50,60 @@ const WEAK_SIGN_SECRETS: &[&str] = &[
 ];
 
 impl Config {
+    /// Read configuration from the environment; panics with every problem
+    /// listed. Prefer [`Config::load`] where the caller can print them.
     pub fn from_env() -> Self {
-        let database_url = env::var("DATABASE_URL").expect("DATABASE_URL is required");
-        // strip Neon channel_binding param sqlx doesn't support
-        let database_url = strip_db_params(&database_url);
+        Self::load().unwrap_or_else(|problems| panic!("{}", problems.join("; ")))
+    }
 
-        let web_url = env::var("WEB_URL").unwrap_or_else(|_| "http://localhost:8080".into());
-        let port = env::var("PORT")
-            .ok()
-            .and_then(|p| p.parse().ok())
-            .unwrap_or(8080);
+    /// Read configuration from the environment, collecting every problem
+    /// (with its fix) instead of stopping at the first.
+    pub fn load() -> Result<Self, Vec<String>> {
+        let mut problems = Vec::new();
+        let database_url = match env::var("DATABASE_URL") {
+            Ok(url) if !url.trim().is_empty() => strip_db_params(&url),
+            _ => {
+                problems.push(
+                    "DATABASE_URL is not set: point it at Postgres, e.g. postgres://cap:cap@localhost:5432/cap (docker compose sets it for you)".to_string(),
+                );
+                String::new()
+            }
+        };
+
+        let web_url = env::var("WEB_URL")
+            .unwrap_or_else(|_| "http://localhost:8080".into())
+            .trim()
+            .trim_end_matches('/')
+            .to_string();
+        if let Err(problem) = check_web_url(&web_url) {
+            problems.push(problem);
+        }
+        let port = match env::var("PORT") {
+            Err(_) => 8080,
+            Ok(p) => p.parse().unwrap_or_else(|_| {
+                problems.push(format!("PORT must be a number from 1 to 65535, got `{p}`"));
+                8080
+            }),
+        };
         let storage_dir = env::var("STORAGE_DIR").unwrap_or_else(|_| "./data".into());
         let ffmpeg_path = env::var("FFMPEG_PATH").unwrap_or_else(|_| "ffmpeg".into());
         let ffprobe_path =
             env::var("FFPROBE_PATH").unwrap_or_else(|_| default_ffprobe_path(&ffmpeg_path));
 
-        let sign_secret = env::var("SIGN_SECRET").expect(
-            "SIGN_SECRET is required: set it to a long random string, e.g. `openssl rand -hex 32`",
-        );
-        assert!(
-            sign_secret.len() >= 16,
-            "SIGN_SECRET must be at least 16 characters; use `openssl rand -hex 32`"
-        );
-        assert!(
-            !WEAK_SIGN_SECRETS.contains(&sign_secret.as_str()),
-            "SIGN_SECRET looks like a placeholder; use `openssl rand -hex 32`"
-        );
+        let sign_secret = env::var("SIGN_SECRET").unwrap_or_default();
+        if let Err(problem) = check_sign_secret(&sign_secret) {
+            problems.push(problem);
+        }
 
-        let cap_signups = env::var("CAP_SIGNUPS")
-            .map(|v| v != "0" && v.to_lowercase() != "false")
-            .unwrap_or(true);
+        let cap_signups = env_flag("CAP_SIGNUPS", true);
 
         let jwt_ttl_secs = env::var("JWT_TTL")
             .ok()
             .and_then(|s| s.parse::<i64>().ok())
+            .filter(|ttl| *ttl > 0)
             .unwrap_or(30 * 86400);
 
-        let plan_upgraded = env::var("CAP_PLAN_UPGRADED")
-            .map(|v| v != "0" && v.to_lowercase() != "false")
-            .unwrap_or(true);
+        let plan_upgraded = env_flag("CAP_PLAN_UPGRADED", true);
 
         let db_max_connections = env::var("DB_MAX_CONNECTIONS")
             .ok()
@@ -97,11 +112,25 @@ impl Config {
 
         let storage_backend = match env::var("STORAGE_BACKEND").as_deref() {
             Ok("s3") => StorageBackend::S3,
-            Ok("local") | Err(_) => StorageBackend::Local,
-            Ok(value) => panic!("STORAGE_BACKEND must be `local` or `s3`, got `{value}`"),
+            Ok("local") | Ok("") | Err(_) => StorageBackend::Local,
+            Ok(value) => {
+                problems.push(format!(
+                    "STORAGE_BACKEND must be `local` or `s3`, got `{value}`"
+                ));
+                StorageBackend::Local
+            }
         };
-        let s3 = (storage_backend == StorageBackend::S3)
-            .then(|| S3Config::from_env().expect("invalid S3 configuration"));
+        let s3 = if storage_backend == StorageBackend::S3 {
+            match S3Config::from_env() {
+                Ok(s3) => Some(s3),
+                Err(error) => {
+                    problems.push(format!("S3 configuration is invalid: {error}"));
+                    None
+                }
+            }
+        } else {
+            None
+        };
 
         let cors_origins = env::var("CORS_ORIGINS")
             .ok()
@@ -115,11 +144,12 @@ impl Config {
             })
             .unwrap_or_default();
 
-        let video_default_public = env::var("VIDEO_DEFAULT_PUBLIC")
-            .map(|v| v != "0" && v.to_lowercase() != "false")
-            .unwrap_or(true);
+        let video_default_public = env_flag("VIDEO_DEFAULT_PUBLIC", true);
 
-        Config {
+        if !problems.is_empty() {
+            return Err(problems);
+        }
+        Ok(Config {
             database_url,
             web_url,
             cap_signups,
@@ -135,7 +165,7 @@ impl Config {
             s3,
             cors_origins,
             video_default_public,
-        }
+        })
     }
 
     pub fn storage_backend_name(&self) -> &'static str {
@@ -144,6 +174,49 @@ impl Config {
             StorageBackend::S3 => "s3",
         }
     }
+}
+
+fn env_flag(name: &str, default: bool) -> bool {
+    env::var(name)
+        .map(|v| {
+            let v = v.trim().to_lowercase();
+            !(v == "0" || v == "false" || v == "no" || v == "off")
+        })
+        .unwrap_or(default)
+}
+
+/// `WEB_URL` must be an absolute http(s) origin: Cap Desktop builds every
+/// request from it.
+pub fn check_web_url(web_url: &str) -> Result<(), String> {
+    let parsed = url::Url::parse(web_url).map_err(|_| {
+        format!("WEB_URL `{web_url}` is not a URL: use the address people open, e.g. https://cap.example.com")
+    })?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+        return Err(format!(
+            "WEB_URL `{web_url}` must start with http:// or https:// and name a host"
+        ));
+    }
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err(format!("WEB_URL `{web_url}` must not contain ? or #"));
+    }
+    Ok(())
+}
+
+pub fn check_sign_secret(secret: &str) -> Result<(), String> {
+    if secret.is_empty() {
+        return Err("SIGN_SECRET is not set: generate one with `openssl rand -hex 32` (scripts/setup.sh does this for you)".into());
+    }
+    if secret.len() < 16 {
+        return Err(
+            "SIGN_SECRET must be at least 16 characters: use `openssl rand -hex 32`".into(),
+        );
+    }
+    if WEAK_SIGN_SECRETS.contains(&secret) {
+        return Err(
+            "SIGN_SECRET is a placeholder value: replace it with `openssl rand -hex 32`".into(),
+        );
+    }
+    Ok(())
 }
 
 fn strip_db_params(url: &str) -> String {
@@ -166,8 +239,27 @@ fn strip_db_params(url: &str) -> String {
 }
 
 #[cfg(test)]
-mod ffprobe_tests {
-    use super::default_ffprobe_path;
+mod tests {
+    use super::{check_sign_secret, check_web_url, default_ffprobe_path};
+
+    #[test]
+    fn web_url_validation() {
+        assert!(check_web_url("http://localhost:8080").is_ok());
+        assert!(check_web_url("https://cap.example.com").is_ok());
+        assert!(check_web_url("https://example.com/cap").is_ok());
+        assert!(check_web_url("cap.example.com").is_err());
+        assert!(check_web_url("ftp://cap.example.com").is_err());
+        assert!(check_web_url("https://cap.example.com/?x=1").is_err());
+    }
+
+    #[test]
+    fn sign_secret_validation() {
+        assert!(check_sign_secret("").is_err());
+        assert!(check_sign_secret("short").is_err());
+        assert!(check_sign_secret("changeme").is_err());
+        assert!(check_sign_secret("test-secret-test-secret").is_err());
+        assert!(check_sign_secret("8f2b3c9d0e1a4b5c6d7e8f9a0b1c2d3e").is_ok());
+    }
 
     #[test]
     fn ffprobe_follows_custom_ffmpeg_directory() {

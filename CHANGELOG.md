@@ -5,17 +5,42 @@ Versioning.
 
 ## [Unreleased]
 
-### Fixed
-
-- Desktop logs accept multipart uploads with optional authentication.
-- Reserved ids are validated only for new records, preserving legacy UUID retries.
+## [1.2.0] - 2026-12-15
 
 ### Added
 
+- **Cap CLI support.** `cap auth login` signs in through a new browser page
+  (`/cli/authorize`, OAuth code + PKCE); `cap upload`, `cap caps
+  list/get/status/download/delete` and `cap auth logout` work against
+  `/api/v1`. CLI tokens are scoped, hashed and expire after `JWT_TTL`.
+- **Home page** at `/`: connect steps for Cap Desktop and the CLI with a copy
+  button, and live setup checks with fixes.
+- **`cap-server check`**: checks the public URL, sign-ups, database,
+  migrations, storage, ffmpeg and ffprobe, printing a fix for each problem.
+- **`cap-server user add` / `user reset-password`**: create accounts without
+  opening sign-ups.
+- **`scripts/setup.sh`**: one-command Docker setup (secrets, start, health
+  wait, first account, check). `--yes` for unattended runs, `--build` to build
+  locally.
+- Docker Compose now bundles Postgres with a health check, binds to
+  `127.0.0.1` by default, and refuses to start without `SIGN_SECRET`.
+- Setup guide with screenshots ([docs/SETUP.md](docs/SETUP.md)),
+  [docs/CONFIGURATION.md](docs/CONFIGURATION.md) and [docs/API.md](docs/API.md).
+
+### Changed
+
+- Startup reports every configuration problem at once, with fixes, instead of
+  panicking on the first. A trailing slash on `WEB_URL` is removed.
+- Code layout: `routes/upload.rs` split into `routes/upload/{signed,multipart,complete,mux}.rs`;
+  the router is grouped by client; integration tests share `tests/common`.
+
+### Fixed (from the Cap Desktop compatibility work in PR #3)
+
+- Desktop logs accept multipart uploads with optional authentication.
+- Reserved ids are validated only for new records, preserving legacy UUID retries.
 - The plan check returns `recording_limit_applies` when given a video id.
 - Desktop storage is reported as server-managed; client writes return 403.
 - Meetings capabilities explicitly report all cloud AI features disabled.
-- The desktop endpoint matrix in [docs/CAP-COMPAT.md](docs/CAP-COMPAT.md).
 
 ## [1.1.0] - 2026-12-15
 

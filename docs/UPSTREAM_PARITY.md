@@ -66,11 +66,15 @@ endpoint); proposed as its own milestone.
 
 ## Cap CLI and public API (`apps/cli`)
 
-The CLI talks to `/api/v1/*` (agent auth: `auth/token`, `auth/status`,
-`auth/revoke`; organizations, storage, videos, operations) and an MCP server.
-None of it is implemented. This is the biggest remaining surface and the next
-recommended milestone: start with `auth/*` and `videos` so `cap upload` and
-`cap list` work against a self-hosted server.
+| Route | Status | Notes |
+| --- | --- | --- |
+| `/cli/authorize` + `POST /api/v1/auth/token` | done (1.2) | browser sign-in, PKCE S256, single-use 5-minute codes |
+| `GET /api/v1/auth/status`, `POST /auth/revoke` | done (1.2) | |
+| `GET /api/v1/me`, `/organizations` | done / partial (1.2) | synthetic `personal` org |
+| `/api/v1/caps` list, get, status, download, update, delete | done (1.2) | |
+| `/api/v1/uploads`, `/uploads/{id}/complete` | done (1.2) | `cap upload` with a CLI login |
+| `/api/v1/operations/{id}` | partial (1.2) | delete only |
+| comments, reactions, password, transcript, duplicate, settings, shares, folders, spaces, notifications, analytics, developer apps, MCP | gap | JSON 404; comments/reactions/password are the next cheap wins |
 
 ## Web app features with no Desktop dependency
 

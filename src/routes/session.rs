@@ -192,105 +192,6 @@ fn render_session_page(
         String::new()
     };
 
-    let css = r##"
-  body {
-    display: grid;
-    place-items: center;
-    padding: 24px;
-    min-height: 100vh;
-  }
-  .card {
-    width: min(400px, 100%);
-    padding: 40px 32px 32px;
-    border-radius: 20px;
-    background: var(--bg-muted);
-    border: 1px solid var(--line);
-    box-shadow: var(--shadow);
-    text-align: center;
-  }
-  .brand {
-    display: grid;
-    place-items: center;
-    gap: 14px;
-    margin-bottom: 28px;
-  }
-  .brand .logo-mark { width: 40px; height: 40px; }
-  h1 {
-    margin: 0;
-    font-size: 22px;
-    font-weight: 700;
-    letter-spacing: -0.02em;
-    color: var(--ink);
-  }
-  .subtitle {
-    margin: 6px 0 0;
-    color: var(--ink-soft);
-    font-size: 14px;
-    line-height: 1.5;
-  }
-  form { text-align: left; }
-  .field {
-    display: grid;
-    gap: 6px;
-    margin-bottom: 12px;
-  }
-  .field span {
-    font-size: 13px;
-    font-weight: 500;
-    color: var(--ink-soft);
-  }
-  input {
-    width: 100%;
-    padding: 12px 14px;
-    border-radius: var(--radius-sm);
-    border: 1px solid var(--line-strong);
-    background: var(--bg-elevated);
-    color: var(--ink);
-    font: inherit;
-    font-size: 15px;
-    outline: none;
-    transition: border-color .15s ease, box-shadow .15s ease;
-  }
-  input::placeholder { color: var(--ink-faint); }
-  input:focus {
-    border-color: var(--brand);
-    box-shadow: 0 0 0 3px var(--brand-soft);
-  }
-  button {
-    width: 100%;
-    margin-top: 4px;
-    padding: 12px 16px;
-    border: 0;
-    border-radius: var(--radius-sm);
-    background: var(--ink);
-    color: #fff;
-    font: inherit;
-    font-size: 15px;
-    font-weight: 600;
-    cursor: pointer;
-    transition: background .15s ease, transform .06s ease;
-  }
-  button:hover { background: #000; }
-  button:active { transform: translateY(1px); }
-  .switch {
-    margin: 18px 0 0;
-    font-size: 13px;
-    color: var(--ink-soft);
-    text-align: center;
-  }
-  .hidden { display: none; }
-  .error {
-    background: var(--danger-bg);
-    border: 1px solid var(--danger-line);
-    color: var(--danger);
-    padding: 10px 12px;
-    border-radius: var(--radius-sm);
-    font-size: 13px;
-    margin-bottom: 16px;
-    text-align: left;
-  }
-"##;
-
     format!(
         r##"<!DOCTYPE html>
 <html lang="en">
@@ -333,7 +234,7 @@ fn render_session_page(
 </script>
 </body>
 </html>"##,
-        head = ui::head("Sign in to Cap", css),
+        head = ui::head("Sign in to Cap", ui::AUTH_CARD_CSS),
         logo = LOGO_SVG,
         port_val = port_val,
         state_input = state_input,
