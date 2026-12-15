@@ -8,6 +8,8 @@ pub enum ApiError {
     Unauthorized,
     Forbidden,
     NotFound,
+    /// 404 with a specific `error` message some Cap clients match on.
+    NotFoundWith(String),
     BadRequest(String),
     Internal(String),
 }
@@ -18,6 +20,7 @@ impl fmt::Display for ApiError {
             ApiError::Unauthorized => write!(f, "unauthorized"),
             ApiError::Forbidden => write!(f, "forbidden"),
             ApiError::NotFound => write!(f, "not found"),
+            ApiError::NotFoundWith(msg) => write!(f, "not found: {msg}"),
             ApiError::BadRequest(msg) => write!(f, "bad request: {msg}"),
             ApiError::Internal(msg) => write!(f, "internal error: {msg}"),
         }
@@ -30,6 +33,7 @@ impl IntoResponse for ApiError {
             ApiError::Unauthorized => (StatusCode::UNAUTHORIZED, "unauthorized".into()),
             ApiError::Forbidden => (StatusCode::FORBIDDEN, "forbidden".into()),
             ApiError::NotFound => (StatusCode::NOT_FOUND, "not found".into()),
+            ApiError::NotFoundWith(m) => (StatusCode::NOT_FOUND, m),
             ApiError::BadRequest(m) => (StatusCode::BAD_REQUEST, m),
             ApiError::Internal(m) => {
                 tracing::error!("Internal error: {}", m);

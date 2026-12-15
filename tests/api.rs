@@ -957,3 +957,329 @@ async fn private_media_uses_private_cache_control() {
         Some("private, no-store")
     );
 }
+
+async fn send(
+    app: &axum::Router,
+    method: &str,
+    uri: &str,
+    auth: Option<&str>,
+    content_type: Option<&str>,
+    body: Body,
+) -> axum::response::Response {
+    let mut req = Request::builder().method(method).uri(uri);
+    if let Some(auth) = auth {
+        req = req.header(AUTHORIZATION, auth);
+    }
+    if let Some(content_type) = content_type {
+        req = req.header(CONTENT_TYPE, content_type);
+    }
+    app.clone().oneshot(req.body(body).unwrap()).await.unwrap()
+}
+
+fn is_cap_id(id: &str) -> bool {
+    id.len() == 15
+        && id
+            .bytes()
+            .all(|b| b"0123456789abcdefghjkmnpqrstvwxyz".contains(&b))
+}
+
+/// The upload sequence Cap Desktop (GPUI) runs: reserve an id, create with it,
+/// retry with requireExisting, and the plan check for that recording.
+#[tokio::test]
+#[ignore]
+async fn gpui_desktop_reserved_id_upload_flow() {
+    let app = app().await;
+    let (api_key, _, _) = register(&app, "gpui").await;
+    let auth = format!("Bearer {api_key}");
+
+    let resp = send(
+        &app,
+        "GET",
+        "/api/desktop/video/new-id",
+        Some(&auth),
+        None,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let id = json_body(resp).await["id"].as_str().unwrap().to_string();
+    assert!(is_cap_id(&id), "{id}");
+
+    // A retry for a recording the server never saw (or the owner deleted).
+    let resp = send(
+        &app,
+        "GET",
+        &format!("/api/desktop/video/create?recordingMode=desktopMP4&videoId={id}&createWithId=true&requireExisting=true"),
+        Some(&auth),
+        None,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    assert!(body_text(resp).await.contains("Video not found"));
+
+    let resp = send(
+        &app,
+        "GET",
+        &format!("/api/desktop/video/create?recordingMode=desktopMP4&videoId={id}&createWithId=true&name=Demo&durationInSecs=12.5&width=1920&height=1080&fps=30"),
+        Some(&auth),
+        None,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let v = json_body(resp).await;
+    assert_eq!(v["id"], id.as_str());
+    assert_eq!(v["share_url"], format!("http://test.local/s/{id}"));
+
+    // Re-create without a name keeps the existing name.
+    let resp = send(
+        &app,
+        "GET",
+        &format!("/api/desktop/video/create?recordingMode=desktopMP4&videoId={id}&createWithId=true&requireExisting=true"),
+        Some(&auth),
+        None,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let resp = send(
+        &app,
+        "GET",
+        &format!("/api/videos/{id}"),
+        Some(&auth),
+        None,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(json_body(resp).await["name"], "Demo");
+
+    // A reserved id must use Cap's format when it creates a new row.
+    let resp = send(
+        &app,
+        "GET",
+        "/api/desktop/video/create?recordingMode=desktopMP4&videoId=not-a-cap-id&createWithId=true",
+        Some(&auth),
+        None,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    assert!(body_text(resp).await.contains("invalid_video_id"));
+
+    let resp = send(
+        &app,
+        "GET",
+        &format!("/api/desktop/plan?videoId={id}"),
+        Some(&auth),
+        None,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let v = json_body(resp).await;
+    assert_eq!(v["upgraded"], true);
+    assert_eq!(v["recording_limit_applies"], false);
+
+    let resp = send(
+        &app,
+        "GET",
+        "/api/desktop/plan",
+        Some(&auth),
+        None,
+        Body::empty(),
+    )
+    .await;
+    assert!(
+        json_body(resp)
+            .await
+            .get("recording_limit_applies")
+            .is_none()
+    );
+
+    // Another user cannot claim the id.
+    let (other_key, _, _) = register(&app, "gpui-other").await;
+    let resp = send(
+        &app,
+        "GET",
+        &format!(
+            "/api/desktop/video/create?recordingMode=desktopMP4&videoId={id}&createWithId=true"
+        ),
+        Some(&format!("Bearer {other_key}")),
+        None,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+#[ignore]
+async fn gpui_desktop_side_endpoints() {
+    let app = app().await;
+    let (api_key, _, _) = register(&app, "gpuiside").await;
+    let auth = format!("Bearer {api_key}");
+
+    // Logs: multipart form, auth optional.
+    let boundary = "capboundary";
+    let multipart = format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"log\"\r\n\r\nhello\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"os\"\r\n\r\nmacos\r\n--{boundary}--\r\n"
+    );
+    let ct = format!("multipart/form-data; boundary={boundary}");
+    for auth in [None, Some(auth.as_str())] {
+        let resp = send(
+            &app,
+            "POST",
+            "/api/desktop/logs",
+            auth,
+            Some(&ct),
+            Body::from(multipart.clone()),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::OK);
+    }
+
+    // Screenshot replaced: 400 for a recording, 200 for a screenshot, 404 for unknown.
+    let resp = send(
+        &app,
+        "GET",
+        "/api/desktop/video/create?recordingMode=desktopMP4",
+        Some(&auth),
+        None,
+        Body::empty(),
+    )
+    .await;
+    let video = json_body(resp).await["id"].as_str().unwrap().to_string();
+    let resp = send(
+        &app,
+        "GET",
+        "/api/desktop/video/create?recordingMode=desktopMP4&isScreenshot=true",
+        Some(&auth),
+        None,
+        Body::empty(),
+    )
+    .await;
+    let shot = json_body(resp).await["id"].as_str().unwrap().to_string();
+    for (id, expected) in [
+        (video.as_str(), StatusCode::BAD_REQUEST),
+        (shot.as_str(), StatusCode::OK),
+        ("zzzzzzzzzzzzzzz", StatusCode::NOT_FOUND),
+    ] {
+        let resp = send(
+            &app,
+            "POST",
+            "/api/desktop/screenshot/replaced",
+            Some(&auth),
+            Some("application/json"),
+            Body::from(serde_json::json!({"videoId": id}).to_string()),
+        )
+        .await;
+        assert_eq!(resp.status(), expected, "{id}");
+    }
+
+    let resp = send(
+        &app,
+        "GET",
+        "/api/desktop/meetings/capabilities",
+        Some(&auth),
+        None,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let v = json_body(resp).await;
+    assert_eq!(v["transcription"], false);
+    assert_eq!(v["notes"], false);
+
+    let resp = send(
+        &app,
+        "GET",
+        "/api/desktop/storage/integrations",
+        Some(&auth),
+        None,
+        Body::empty(),
+    )
+    .await;
+    assert!(json_body(resp).await["managedByOrganization"]["name"].is_string());
+    let resp = send(
+        &app,
+        "POST",
+        "/api/desktop/s3/config",
+        Some(&auth),
+        Some("application/json"),
+        Body::from("{}"),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+    let resp = send(
+        &app,
+        "POST",
+        "/api/desktop/storage/google-drive/connect",
+        Some(&auth),
+        None,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+#[ignore]
+async fn desktop_sign_in_state_round_trip() {
+    let app = app().await;
+    // Cap Desktop's probe: malformed state is 400, well-formed is not.
+    let resp = send(
+        &app,
+        "GET",
+        "/api/desktop/session/request?type=api_key&state=x",
+        None,
+        None,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let state = "abcdefghijklmnopqrstuvwxyz012345";
+    let resp = send(
+        &app,
+        "GET",
+        &format!(
+            "/api/desktop/session/request?type=api_key&port=4280&platform=desktop&state={state}"
+        ),
+        None,
+        None,
+        Body::empty(),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert!(
+        body_text(resp)
+            .await
+            .contains(&format!("name=\"state\" value=\"{state}\""))
+    );
+
+    let username = format!("st-{}", &uuid::Uuid::new_v4().to_string()[..8]);
+    let resp = send(
+        &app,
+        "POST",
+        "/api/desktop/session/request",
+        None,
+        Some("application/x-www-form-urlencoded"),
+        Body::from(format!(
+            "action=register&username={username}&password=test1234&port=4280&state={state}"
+        )),
+    )
+    .await;
+    let loc = resp
+        .headers()
+        .get("location")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        loc.starts_with("http://127.0.0.1:4280/?type=api_key&api_key="),
+        "{loc}"
+    );
+    assert!(loc.ends_with(&format!("&state={state}")), "{loc}");
+}

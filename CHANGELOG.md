@@ -3,6 +3,35 @@
 All notable changes are documented here. This project follows Semantic
 Versioning.
 
+## [Unreleased]
+
+Synced with Cap Desktop's GPUI client (CapSoftware/Cap `6dda0f6`, 2026-12-14).
+See [docs/CAP-COMPAT.md](docs/CAP-COMPAT.md).
+
+### Fixed
+
+- Cap Desktop (GPUI) studio uploads: add `GET /api/desktop/video/new-id`; the
+  app calls it before every upload and failed on a 404.
+- `POST /api/desktop/logs` accepts the multipart form the desktop sends, with
+  or without a signed-in user (it was rejected with 415/401).
+
+### Added
+
+- `video/create`: `createWithId`, `requireExisting` (404 `Video not found` so a
+  deleted recording is not recreated by a retry) and `share_url`.
+- Desktop sign-in `state`: validated (400 when malformed, which the desktop
+  probes for) and echoed on the callback, enabling the desktop's CSRF check.
+- `GET /api/desktop/plan?videoId=` returns `recording_limit_applies`.
+- `POST /api/desktop/screenshot/replaced`, `GET /api/desktop/meetings/capabilities`.
+- Storage settings report `managedByOrganization` so the desktop shows them
+  read-only; storage writes from the desktop return 403.
+
+### Changed
+
+- New recordings get 15-character Cap-style ids instead of UUIDs. Existing
+  UUID recordings keep working.
+- Re-creating an existing video without `name` keeps its name.
+
 ## [1.0.1] - 2026-08-10
 
 ### Fixed

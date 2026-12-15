@@ -110,6 +110,21 @@ fn api_router() -> Router<Arc<AppState>> {
             "/desktop/storage/integrations",
             get(desktop::storage_integrations),
         )
+        .route("/desktop/s3/config", post(desktop::storage_managed))
+        .route("/desktop/s3/config/test", post(desktop::storage_managed))
+        .route(
+            "/desktop/s3/config/delete",
+            delete(desktop::storage_managed),
+        )
+        .route(
+            "/desktop/storage/set-active",
+            post(desktop::storage_managed),
+        )
+        .route(
+            "/desktop/storage/google-drive/{action}",
+            post(desktop::storage_managed).delete(desktop::storage_managed),
+        )
+        .route("/desktop/video/new-id", get(desktop::video_new_id))
         .route("/desktop/video/create", get(desktop::video_create))
         .route("/desktop/video/status", get(desktop::video_status))
         .route(
@@ -119,6 +134,14 @@ fn api_router() -> Router<Arc<AppState>> {
         .route("/desktop/video/progress", post(desktop::video_progress))
         .route("/desktop/feedback", post(desktop::feedback))
         .route("/desktop/logs", post(desktop::logs))
+        .route(
+            "/desktop/screenshot/replaced",
+            post(desktop::screenshot_replaced),
+        )
+        .route(
+            "/desktop/meetings/capabilities",
+            get(desktop::meetings_capabilities),
+        )
         .route("/upload/signed", post(upload::signed))
         .route("/upload/signed/batch", post(upload::signed_batch))
         .route(
