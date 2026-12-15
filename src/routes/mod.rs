@@ -111,6 +111,11 @@ fn api_router() -> Router<Arc<AppState>> {
             get(desktop::storage_integrations),
         )
         .route("/desktop/video/create", get(desktop::video_create))
+        .route("/desktop/video/new-id", get(desktop::video_new_id))
+        .route(
+            "/desktop/screenshot/replaced",
+            post(desktop::screenshot_replaced),
+        )
         .route("/desktop/video/status", get(desktop::video_status))
         .route(
             "/desktop/video/delete",

@@ -16,6 +16,7 @@ pub struct SessionRequestParams {
     pub request_type: Option<String>,
     pub port: Option<u16>,
     pub platform: Option<String>,
+    pub state: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -24,6 +25,25 @@ pub struct SessionForm {
     pub username: String,
     pub password: String,
     pub port: Option<u16>,
+    #[serde(default)]
+    pub state: Option<String>,
+}
+
+/// Cap Desktop's sign-in `state`: echoed back on the callback so the desktop
+/// can reject callbacks it did not start. Same shape Cap's server accepts.
+pub fn valid_sign_in_state(state: &str) -> bool {
+    (16..=128).contains(&state.len())
+        && state
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+fn checked_state(state: Option<&str>) -> Result<Option<&str>, ApiError> {
+    match state.filter(|s| !s.is_empty()) {
+        Some(state) if valid_sign_in_state(state) => Ok(Some(state)),
+        Some(_) => Err(ApiError::BadRequest("invalid state".into())),
+        None => Ok(None),
+    }
 }
 
 /// GET /api/desktop/session/request?type=api_key&port=...&platform=...
@@ -32,8 +52,10 @@ pub async fn request(
     State(state): State<Arc<AppState>>,
     Query(params): Query<SessionRequestParams>,
 ) -> Result<axum::response::Response, ApiError> {
+    let sign_in_state = checked_state(params.state.as_deref())?;
     let html = render_session_page(
         params.port,
+        sign_in_state,
         params.request_type.as_deref(),
         state.config.cap_signups,
         None,
@@ -47,6 +69,7 @@ pub async fn request_post(
     axum::extract::Form(form): axum::extract::Form<SessionForm>,
 ) -> Result<axum::response::Response, ApiError> {
     let username = form.username.trim().to_string();
+    let sign_in_state = checked_state(form.state.as_deref())?;
 
     let user_id = match form.action.as_str() {
         "register" => {
@@ -55,6 +78,7 @@ pub async fn request_post(
                     StatusCode::FORBIDDEN,
                     Html(render_session_page(
                         form.port,
+                        sign_in_state,
                         None,
                         state.config.cap_signups,
                         Some("Registration is disabled on this server"),
@@ -69,6 +93,7 @@ pub async fn request_post(
                         StatusCode::BAD_REQUEST,
                         Html(render_session_page(
                             form.port,
+                            sign_in_state,
                             None,
                             state.config.cap_signups,
                             Some(&e.to_string()),
@@ -85,6 +110,7 @@ pub async fn request_post(
                     StatusCode::UNAUTHORIZED,
                     Html(render_session_page(
                         form.port,
+                        sign_in_state,
                         None,
                         state.config.cap_signups,
                         Some("Invalid username or password"),
@@ -99,12 +125,13 @@ pub async fn request_post(
     // mint an API key for the desktop device
     let key = auth::mint_api_key(&state.db, &user_id, "desktop").await?;
 
-    let params = format!("type=api_key&api_key={key}&user_id={user_id}");
+    let mut params = format!("type=api_key&api_key={key}&user_id={user_id}");
+    if let Some(sign_in_state) = sign_in_state {
+        params.push_str(&format!("&state={sign_in_state}"));
+    }
 
-    if let Some(port) = form.port {
-        if port == 0 {
-            return Err(ApiError::BadRequest("invalid port".into()));
-        }
+    // The page posts `port=0` when the desktop asked for the deep-link flow.
+    if let Some(port) = form.port.filter(|port| *port != 0) {
         let url = format!("http://127.0.0.1:{port}/?{params}");
         return Ok(Redirect::to(&url).into_response());
     }
@@ -115,6 +142,7 @@ pub async fn request_post(
 
 fn render_session_page(
     port: Option<u16>,
+    sign_in_state: Option<&str>,
     _request_type: Option<&str>,
     signups: bool,
     error: Option<&str>,
@@ -127,6 +155,13 @@ fn render_session_page(
         None => String::new(),
     };
     let port_val = port.unwrap_or_default();
+    let state_input = match sign_in_state {
+        Some(value) => format!(
+            r#"<input type="hidden" name="state" value="{}" />"#,
+            ui::html_escape(value)
+        ),
+        None => String::new(),
+    };
     let register_row = if signups {
         r##"<p class="switch">Don&#39;t have an account? <a href="#" onclick="show('register');return false;">Sign up here</a></p>"##
             .to_string()
@@ -139,6 +174,7 @@ fn render_session_page(
   <form method="post" action="/api/desktop/session/request">
     <input type="hidden" name="action" value="register" />
     <input type="hidden" name="port" value="{port_val}" />
+    {state_input}
     <label class="field"><span>Username</span>
       <input type="text" name="username" placeholder="Choose a username" autocomplete="username" required />
     </label>
@@ -150,6 +186,7 @@ fn render_session_page(
   <p class="switch">Already have an account? <a href="#" onclick="show('login');return false;">Log in</a></p>
 </div>"##,
             port_val = port_val,
+            state_input = state_input,
         )
     } else {
         String::new()
@@ -274,6 +311,7 @@ fn render_session_page(
   <form method="post" action="/api/desktop/session/request">
     <input type="hidden" name="action" value="login" />
     <input type="hidden" name="port" value="{port_val}" />
+    {state_input}
     <label class="field"><span>Username</span>
       <input type="text" name="username" placeholder="Your username" autofocus autocomplete="username" required />
     </label>
@@ -298,8 +336,26 @@ fn render_session_page(
         head = ui::head("Sign in to Cap", css),
         logo = LOGO_SVG,
         port_val = port_val,
+        state_input = state_input,
         error_html = error_html,
         register_row = register_row,
         register_panel = register_panel,
     )
+}
+
+#[cfg(test)]
+mod state_tests {
+    use super::{checked_state, valid_sign_in_state};
+
+    #[test]
+    fn sign_in_state_matches_cap_rules() {
+        assert!(valid_sign_in_state("abcdefghijklmnopqrstuvwxyz012345"));
+        assert!(valid_sign_in_state(&"A_-9".repeat(10)));
+        assert!(!valid_sign_in_state("x"));
+        assert!(!valid_sign_in_state(&"a".repeat(129)));
+        assert!(!valid_sign_in_state("abcdefghijklmnop&evil=1"));
+        assert!(checked_state(Some("x")).is_err());
+        assert_eq!(checked_state(Some("")).unwrap(), None);
+        assert_eq!(checked_state(None).unwrap(), None);
+    }
 }

@@ -1,7 +1,7 @@
 use axum::body::Body;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use futures_util::StreamExt;
 use serde::Deserialize;
 use std::sync::Arc;
@@ -43,7 +43,7 @@ pub async fn put(
     Query(params): Query<SignedParams>,
     headers: HeaderMap,
     body: Body,
-) -> Result<StatusCode, ApiError> {
+) -> Result<axum::response::Response, ApiError> {
     if !state.signer.verify("PUT", &key, params.exp, &params.sig) {
         return Err(ApiError::Unauthorized);
     }
@@ -61,12 +61,13 @@ pub async fn put(
 
     storage::ensure_parent(&state, &key).await?;
     storage::touch_staging_activity_for_key(&state, &key).await;
-    write_upload_atomic(&path, body, Some(content_length)).await?;
+    let etag = write_upload_atomic(&path, body, Some(content_length)).await?;
 
     // Refresh again after the write so long part uploads keep the heartbeat fresh.
     storage::touch_staging_activity_for_key(&state, &key).await;
 
-    Ok(StatusCode::OK)
+    // Cap Desktop sends each part's ETag back on multipart complete, like S3.
+    Ok((StatusCode::OK, [(header::ETAG, etag)]).into_response())
 }
 
 async fn cache_control_for_key(state: &AppState, key: &str) -> &'static str {
@@ -92,7 +93,9 @@ async fn write_upload_atomic(
     path: &std::path::Path,
     body: Body,
     content_length: Option<u64>,
-) -> Result<(), ApiError> {
+) -> Result<String, ApiError> {
+    use sha2::Digest;
+
     let file_name = path
         .file_name()
         .and_then(|name| name.to_str())
@@ -106,6 +109,7 @@ async fn write_upload_atomic(
         .map_err(|e| ApiError::Internal(e.to_string()))?;
 
     let result = async {
+        let mut hasher = sha2::Sha256::new();
         let mut bytes_written = 0_u64;
         let mut stream = body.into_data_stream();
         while let Some(chunk) = stream.next().await {
@@ -116,6 +120,7 @@ async fn write_upload_atomic(
             if bytes_written > MAX_UPLOAD_BYTES {
                 return Err(ApiError::BadRequest("upload exceeds 20 GiB limit".into()));
             }
+            hasher.update(&chunk);
             file.write_all(&chunk)
                 .await
                 .map_err(|e| ApiError::Internal(e.to_string()))?;
@@ -131,7 +136,9 @@ async fn write_upload_atomic(
         drop(file);
         fs::rename(&temp_path, path)
             .await
-            .map_err(|e| ApiError::Internal(e.to_string()))
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+        let digest = crate::verification::hex(&hasher.finalize());
+        Ok(format!("\"sha256-{digest}\""))
     }
     .await;
 
@@ -422,11 +429,15 @@ mod tests {
         let path = dir.join("object");
         fs::write(&path, b"old").await.unwrap();
 
-        write_upload_atomic(&path, Body::from("new body"), Some(8))
+        let etag = write_upload_atomic(&path, Body::from("new body"), Some(8))
             .await
             .unwrap();
 
         assert_eq!(fs::read(&path).await.unwrap(), b"new body");
+        assert_eq!(
+            etag,
+            crate::verification::file_identity(&path).await.unwrap()
+        );
         assert_no_upload_temp_files(&dir);
         std::fs::remove_dir_all(dir).unwrap();
     }
