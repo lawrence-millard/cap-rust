@@ -49,8 +49,8 @@ Legend: ✅ implemented, 🟡 compatible stub (desktop degrades cleanly),
 | `POST /api/desktop/subscribe` | ⛔ | no billing on self-hosts |
 | `POST /api/recording/prepare` | ⛔ | desktop treats 404 as unsupported and uploads segments as before |
 | `POST /api/upload/signed`, `/signed/batch` | ✅ | |
-| `POST /api/upload/multipart/{initiate,presign-part,complete,abort}` | ✅ | `md5Sum`, `replaceExisting` accepted and ignored |
-| `POST /api/upload/recording-complete` | ✅ | ffmpeg mux of GPUI manifest v2 |
+| `POST /api/upload/multipart/{initiate,presign-part,complete,abort}` | ✅ | part `ETag` and complete `objectIdentity`; replacement writes are atomic |
+| `POST /api/upload/recording-complete` | ✅ | background MP4/segments verification receipts; see [UPSTREAM_PARITY.md](UPSTREAM_PARITY.md) for limits |
 | `GET /api/changelog`, `/changelog/status` | 🟡 | empty / no update |
 
 ## Other Cap clients (not covered)

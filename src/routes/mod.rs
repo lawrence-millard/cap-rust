@@ -126,6 +126,10 @@ fn api_router() -> Router<Arc<AppState>> {
         )
         .route("/desktop/video/new-id", get(desktop::video_new_id))
         .route("/desktop/video/create", get(desktop::video_create))
+        .route(
+            "/desktop/screenshot/replaced",
+            post(desktop::screenshot_replaced),
+        )
         .route("/desktop/video/status", get(desktop::video_status))
         .route(
             "/desktop/video/delete",
@@ -134,10 +138,6 @@ fn api_router() -> Router<Arc<AppState>> {
         .route("/desktop/video/progress", post(desktop::video_progress))
         .route("/desktop/feedback", post(desktop::feedback))
         .route("/desktop/logs", post(desktop::logs))
-        .route(
-            "/desktop/screenshot/replaced",
-            post(desktop::screenshot_replaced),
-        )
         .route(
             "/desktop/meetings/capabilities",
             get(desktop::meetings_capabilities),

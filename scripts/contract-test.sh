@@ -6,6 +6,7 @@
 set -euo pipefail
 
 BASE="${BASE:-http://localhost:8080}"
+WEB_URL="${WEB_URL:-$BASE}"
 PASS=0
 FAIL=0
 
@@ -128,6 +129,10 @@ echo "== video create =="
 RESP=$(curl -s -H "Authorization: Bearer $API_KEY" "$BASE/api/desktop/video/create?recordingMode=desktopMP4&name=contract-test")
 VIDEO_ID=$(echo "$RESP" | json_get id)
 check "video create id" "1" "$(echo -n "$VIDEO_ID" | grep -cE '^[0-9abcdefghjkmnpqrstvwxyz]{15}$' | tr -d ' ')"
+check "video create share_url" "$WEB_URL/s/$VIDEO_ID" "$(echo "$RESP" | json_get share_url)"
+
+NEW_ID_RESP=$(curl -s -H "Authorization: Bearer $API_KEY" "$BASE/api/desktop/video/new-id")
+check "video new-id" "1" "$(echo "$NEW_ID_RESP" | json_get id | grep -cE '^[0-9abcdefghjkmnpqrstvwxyz]{15}$' | tr -d ' ')"
 # user_id should be the registered user's uuid, not the legacy u_single_user
 [[ "$USER_ID" == "$(echo "$RESP" | json_get user_id)" ]] && check "video create user_id" "matches" "matches" || check "video create user_id" "matches" "mismatch"
 

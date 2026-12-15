@@ -5,32 +5,49 @@ Versioning.
 
 ## [Unreleased]
 
-Synced with Cap Desktop's GPUI client (CapSoftware/Cap `6dda0f6`, 2026-12-14).
-See [docs/CAP-COMPAT.md](docs/CAP-COMPAT.md).
-
 ### Fixed
 
-- Cap Desktop (GPUI) studio uploads: add `GET /api/desktop/video/new-id`; the
-  app calls it before every upload and failed on a 404.
-- `POST /api/desktop/logs` accepts the multipart form the desktop sends, with
-  or without a signed-in user (it was rejected with 415/401).
+- Desktop logs accept multipart uploads with optional authentication.
+- Reserved ids are validated only for new records, preserving legacy UUID retries.
 
 ### Added
 
-- `video/create`: `createWithId`, `requireExisting` (404 `Video not found` so a
-  deleted recording is not recreated by a retry) and `share_url`.
-- Desktop sign-in `state`: validated (400 when malformed, which the desktop
-  probes for) and echoed on the callback, enabling the desktop's CSRF check.
-- `GET /api/desktop/plan?videoId=` returns `recording_limit_applies`.
-- `POST /api/desktop/screenshot/replaced`, `GET /api/desktop/meetings/capabilities`.
-- Storage settings report `managedByOrganization` so the desktop shows them
-  read-only; storage writes from the desktop return 403.
+- The plan check returns `recording_limit_applies` when given a video id.
+- Desktop storage is reported as server-managed; client writes return 403.
+- Meetings capabilities explicitly report all cloud AI features disabled.
+- The desktop endpoint matrix in [docs/CAP-COMPAT.md](docs/CAP-COMPAT.md).
 
-### Changed
+## [1.1.0] - 2026-12-15
 
-- New recordings get 15-character Cap-style ids instead of UUIDs. Existing
-  UUID recordings keep working.
-- Re-creating an existing video without `name` keeps its name.
+Compatibility with the current Cap Desktop (the Rust/GPUI app in
+CapSoftware/Cap, checked at upstream commit `6dda0f6`, 2026-12-14). See
+[docs/UPSTREAM_PARITY.md](docs/UPSTREAM_PARITY.md) for the full gap list.
+
+### Added
+
+- `GET /api/desktop/video/new-id`: Cap-style 15-character ids, reserved before
+  the record exists.
+- `video/create`: `createWithId`, `requireExisting` (404 `Video not found` when
+  the owner deleted the recording), `share_url` in the response, and Cap-style
+  dated default names.
+- Upload verification: part uploads return an `ETag`, multipart complete returns
+  `objectIdentity`, and `recording-complete` with a `verification` body verifies
+  MP4 and Instant Mode outputs (size, content hash, manifest hash, duration,
+  audio, full decode) in the background and returns the receipt Cap Desktop
+  requires before it deletes local recordings. Mismatches answer 409
+  `reupload-required`.
+- `POST /api/desktop/screenshot/replaced`.
+- Sign-in `state` validation (400 when malformed) and echo on the callback.
+- `FFPROBE_PATH` (defaults to `ffprobe` beside `FFMPEG_PATH`).
+
+### Fixed
+
+- Re-creating an existing recording no longer overwrites its name or metadata
+  with defaults when Desktop omits them.
+- Desktop sign-in without a callback port (deep-link flow) no longer fails with
+  `invalid port`.
+- Missing-recording responses on upload routes say `Video not found`, which
+  Cap Desktop uses to tell a deleted recording from an outage.
 
 ## [1.0.1] - 2026-08-10
 

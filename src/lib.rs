@@ -6,3 +6,4 @@ pub mod s3;
 pub mod sign;
 pub mod state;
 pub mod storage;
+pub mod verification;

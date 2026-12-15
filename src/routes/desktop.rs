@@ -13,39 +13,19 @@ use crate::state::AppState;
 
 const VIDEO_CREATE_SQL: &str =
     "INSERT INTO videos (id, owner_id, name, source, public, is_screenshot, duration, width, height, fps, created_at, storage_backend)
-     VALUES ($1, $2, $3, $4, $12, $5, $6, $7, $8, $9, to_timestamp($10), $11)
+     VALUES ($1, $2, COALESCE($13, $3), $4, $12, $5, $6, $7, $8, $9, to_timestamp($10), $11)
      ON CONFLICT (id) DO UPDATE
-     SET name = COALESCE($13, videos.name), source = $4, is_screenshot = $5, duration = $6, width = $7, height = $8, fps = $9
+     SET name = COALESCE($13, videos.name), source = $4, is_screenshot = $5,
+         duration = COALESCE($6, videos.duration), width = COALESCE($7, videos.width),
+         height = COALESCE($8, videos.height), fps = COALESCE($9, videos.fps)
      WHERE videos.owner_id = EXCLUDED.owner_id
      RETURNING id";
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-#[allow(dead_code)]
-pub struct VideoCreateQuery {
-    pub recording_mode: Option<String>,
-    pub video_id: Option<String>,
-    pub is_screenshot: Option<String>,
-    pub name: Option<String>,
-    pub duration_in_secs: Option<f64>,
-    pub width: Option<i32>,
-    pub height: Option<i32>,
-    pub fps: Option<f64>,
-    pub org_id: Option<String>,
-    /// Cap Desktop (GPUI) reserves an id from `/video/new-id` first and sends
-    /// it back with `createWithId=true`.
-    pub create_with_id: Option<String>,
-    /// Set by a desktop retrying the upload of a recording it created
-    /// earlier: a missing row means the owner deleted it, so it is not
-    /// recreated.
-    pub require_existing: Option<String>,
-}
-
-/// Alphabet and length of Cap's video ids (`nanoId()` in Cap's web app).
+/// Cap's video id alphabet (lowercase, no i/l/o/u) and length.
 const VIDEO_ID_ALPHABET: &[u8; 32] = b"0123456789abcdefghjkmnpqrstvwxyz";
 const VIDEO_ID_LEN: usize = 15;
 
-/// A fresh Cap-style video id: 15 characters from a 32-letter alphabet.
+/// A Cap-style 15-character video id.
 pub fn new_video_id() -> String {
     use argon2::password_hash::rand_core::{OsRng, RngCore};
     let mut bytes = [0u8; VIDEO_ID_LEN];
@@ -64,13 +44,33 @@ fn flag(value: Option<&str>) -> bool {
     matches!(value, Some("true") | Some("1"))
 }
 
-fn share_url(state: &AppState, video_id: &str) -> String {
-    format!("{}/s/{video_id}", state.config.web_url)
+const STORAGE_MANAGER_NAME: &str = "your Cap server";
+
+fn default_video_name(is_screenshot: bool) -> String {
+    let kind = if is_screenshot {
+        "Screenshot"
+    } else {
+        "Recording"
+    };
+    format!("Cap {kind} - {}", chrono::Utc::now().format("%-d %B %Y"))
 }
 
-/// Shown by Cap Desktop as "Managed by ...": storage is this server's disk
-/// (or its S3 bucket), so the desktop's storage settings are read-only.
-const STORAGE_MANAGER_NAME: &str = "your Cap server";
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[allow(dead_code)]
+pub struct VideoCreateQuery {
+    pub recording_mode: Option<String>,
+    pub video_id: Option<String>,
+    pub is_screenshot: Option<String>,
+    pub create_with_id: Option<String>,
+    pub require_existing: Option<String>,
+    pub name: Option<String>,
+    pub duration_in_secs: Option<f64>,
+    pub width: Option<i32>,
+    pub height: Option<i32>,
+    pub fps: Option<f64>,
+    pub org_id: Option<String>,
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -103,8 +103,6 @@ pub struct PlanQuery {
     pub video_id: Option<String>,
 }
 
-/// GET /api/desktop/plan[?videoId=...]. With a video id, Cap Desktop also
-/// asks whether that recording's free-plan length limit still applies.
 pub async fn plan(
     _user: CurrentUser,
     State(state): State<Arc<AppState>>,
@@ -155,56 +153,19 @@ pub async fn storage_integrations(_user: CurrentUser) -> Json<Value> {
     }))
 }
 
-/// POST/DELETE storage-settings writes (S3 config save/test/delete, active
-/// provider, Google Drive). Storage is configured on the server, not from
-/// the desktop, so these are refused with a clear message.
-pub async fn storage_managed(_user: CurrentUser) -> (StatusCode, Json<Value>) {
-    (
-        StatusCode::FORBIDDEN,
-        Json(json!({
-            "error": "storage_managed_by_server",
-            "message": "Storage is configured on this Cap server (STORAGE_BACKEND), not from Cap Desktop.",
-        })),
-    )
-}
-
-/// GET /api/desktop/video/new-id: reserve an id before the upload starts.
-pub async fn video_new_id(_user: CurrentUser) -> Json<Value> {
-    Json(json!({ "id": new_video_id() }))
-}
-
 pub async fn video_create(
     State(state): State<Arc<AppState>>,
     user: CurrentUser,
     Query(query): Query<VideoCreateQuery>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<axum::response::Response, ApiError> {
+    use axum::response::IntoResponse;
+
     let video_id = if let Some(ref vid) = query.video_id {
         upload::validate_component(vid, "videoId")?;
         vid.clone()
     } else {
         new_video_id()
     };
-
-    if query.video_id.is_some() {
-        let owner: Option<String> = sqlx::query_scalar("SELECT owner_id FROM videos WHERE id = $1")
-            .bind(&video_id)
-            .fetch_optional(&state.db)
-            .await
-            .map_err(|e| ApiError::Internal(e.to_string()))?;
-        match owner {
-            Some(owner) if owner != user.user_id() => return Err(ApiError::Forbidden),
-            Some(_) => {}
-            None if flag(query.require_existing.as_deref()) => {
-                return Err(ApiError::NotFoundWith("Video not found".into()));
-            }
-            // Existing rows may carry legacy UUID ids; only new rows made
-            // from a reserved id must use Cap's id format.
-            None if flag(query.create_with_id.as_deref()) && !is_cap_video_id(&video_id) => {
-                return Err(ApiError::BadRequest("invalid_video_id".into()));
-            }
-            None => {}
-        }
-    }
 
     let recording_mode = query.recording_mode.as_deref().unwrap_or("desktopMP4");
     let source = serde_json::json!({"type": recording_mode});
@@ -221,13 +182,42 @@ pub async fn video_create(
             ));
         }
     }
-    let name = query.name.clone().unwrap_or_else(|| "Cap Recording".into());
+
+    if query.video_id.is_some() {
+        let exists = sqlx::query_scalar::<_, String>("SELECT owner_id FROM videos WHERE id = $1")
+            .bind(&video_id)
+            .fetch_optional(&state.db)
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+        match exists {
+            None if flag(query.require_existing.as_deref()) => {
+                return Err(ApiError::VideoNotFound);
+            }
+            Some(owner) if owner != user.user_id() => return Err(ApiError::Forbidden),
+            Some(_) => {}
+            // Existing videos may still have legacy UUID ids.
+            None if flag(query.create_with_id.as_deref()) && !is_cap_video_id(&video_id) => {
+                return Err(ApiError::BadRequest("invalid_video_id".into()));
+            }
+            None => {}
+        }
+    }
+
+    let explicit_name = query
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .map(str::to_string);
+    if explicit_name.as_ref().is_some_and(|n| n.len() > 200) {
+        return Err(ApiError::BadRequest("name must be 1-200 bytes".into()));
+    }
     let now = get_now();
 
     let created_id = sqlx::query_scalar::<_, String>(VIDEO_CREATE_SQL)
         .bind(&video_id)
         .bind(user.user_id())
-        .bind(&name)
+        .bind(default_video_name(is_screenshot))
         .bind(&source)
         .bind(is_screenshot)
         .bind(query.duration_in_secs)
@@ -237,7 +227,7 @@ pub async fn video_create(
         .bind(now)
         .bind(state.config.storage_backend_name())
         .bind(state.config.video_default_public)
-        .bind(query.name.as_deref())
+        .bind(&explicit_name)
         .fetch_optional(&state.db)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
@@ -257,11 +247,47 @@ pub async fn video_create(
 
     Ok(Json(json!({
         "id": video_id,
-        "share_url": share_url(&state, &video_id),
+        "share_url": format!("{}/s/{}", state.config.web_url, video_id),
         "user_id": user.user_id(),
         "aws_region": "n/a",
         "aws_bucket": "n/a",
-    })))
+    }))
+    .into_response())
+}
+
+/// GET /api/desktop/video/new-id — reserve an id before the record exists
+/// (Cap Desktop creates it later with `createWithId=true`).
+pub async fn video_new_id(_user: CurrentUser) -> Json<Value> {
+    Json(json!({ "id": new_video_id() }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScreenshotReplacedBody {
+    pub video_id: String,
+}
+
+/// POST /api/desktop/screenshot/replaced — Cap Desktop re-uploaded a
+/// screenshot under the same id. Signed media URLs change on every render and
+/// there is no CDN in front of local storage, so nothing needs purging.
+pub async fn screenshot_replaced(
+    State(state): State<Arc<AppState>>,
+    user: CurrentUser,
+    axum::extract::Json(body): axum::extract::Json<ScreenshotReplacedBody>,
+) -> Result<Json<Value>, ApiError> {
+    let is_screenshot = sqlx::query_scalar::<_, bool>(
+        "SELECT is_screenshot FROM videos WHERE id = $1 AND owner_id = $2",
+    )
+    .bind(&body.video_id)
+    .bind(user.user_id())
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?
+    .ok_or(ApiError::VideoNotFound)?;
+    if !is_screenshot {
+        return Err(ApiError::BadRequest("video is not a screenshot".into()));
+    }
+    Ok(Json(json!({ "invalidated": false })))
 }
 
 pub async fn video_progress(
@@ -372,42 +398,22 @@ pub async fn feedback(
     Json(json!({"success": true}))
 }
 
-/// POST /api/desktop/logs. Cap Desktop sends a multipart form, signed in or
-/// not, so auth is optional and the body is never parsed or retained.
+/// Desktop sends multipart logs, including when signed out. Do not retain them.
 pub async fn logs(_user: OptionalUser) -> Json<Value> {
     Json(json!({"success": true, "message": "Logs uploaded successfully"}))
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ScreenshotReplacedBody {
-    pub video_id: String,
+/// Desktop storage is configured on the server, not in the client.
+pub async fn storage_managed(_user: CurrentUser) -> (StatusCode, Json<Value>) {
+    (
+        StatusCode::FORBIDDEN,
+        Json(json!({
+            "error": "storage_managed_by_server",
+            "message": "Storage is configured on this Cap server (STORAGE_BACKEND), not from Cap Desktop.",
+        })),
+    )
 }
 
-/// POST /api/desktop/screenshot/replaced: the desktop re-uploaded a
-/// screenshot. Local media is served straight from disk with no CDN copy to
-/// purge, so this only checks the record.
-pub async fn screenshot_replaced(
-    State(state): State<Arc<AppState>>,
-    user: CurrentUser,
-    axum::extract::Json(body): axum::extract::Json<ScreenshotReplacedBody>,
-) -> Result<Json<Value>, ApiError> {
-    let is_screenshot: bool =
-        sqlx::query_scalar("SELECT is_screenshot FROM videos WHERE id = $1 AND owner_id = $2")
-            .bind(&body.video_id)
-            .bind(user.user_id())
-            .fetch_optional(&state.db)
-            .await
-            .map_err(|e| ApiError::Internal(e.to_string()))?
-            .ok_or(ApiError::NotFound)?;
-    if !is_screenshot {
-        return Err(ApiError::BadRequest("not a screenshot".into()));
-    }
-    Ok(Json(json!({ "invalidated": true })))
-}
-
-/// GET /api/desktop/meetings/capabilities: Cap's cloud meeting transcription
-/// and AI notes are not offered here, so the desktop keeps them local.
 pub async fn meetings_capabilities(_user: CurrentUser) -> Json<Value> {
     Json(json!({
         "transcription": false,
@@ -426,31 +432,32 @@ mod tests {
     use super::VIDEO_CREATE_SQL;
 
     #[test]
+    fn video_create_upsert_requires_same_owner_and_returns_row() {
+        assert!(VIDEO_CREATE_SQL.contains("WHERE videos.owner_id = EXCLUDED.owner_id"));
+        assert!(VIDEO_CREATE_SQL.contains("RETURNING id"));
+    }
+
+    #[test]
+    fn video_create_keeps_existing_name_without_explicit_one() {
+        assert!(VIDEO_CREATE_SQL.contains("name = COALESCE($13, videos.name)"));
+    }
+
+    #[test]
     fn new_video_ids_match_cap_format() {
         for _ in 0..200 {
             let id = super::new_video_id();
-            assert!(super::is_cap_video_id(&id), "{id}");
+            assert_eq!(id.len(), 15);
+            assert!(id.bytes().all(|b| super::VIDEO_ID_ALPHABET.contains(&b)));
         }
         assert_ne!(super::new_video_id(), super::new_video_id());
     }
 
     #[test]
     fn cap_video_id_rejects_other_shapes() {
-        assert!(!super::is_cap_video_id("0123456789abcdi")); // 'i' not in alphabet
-        assert!(!super::is_cap_video_id("0123456789abcd")); // too short
+        assert!(!super::is_cap_video_id("0123456789abcdi"));
+        assert!(!super::is_cap_video_id("0123456789abcd"));
         assert!(!super::is_cap_video_id(
             "6f1b2c4e-0000-4000-8000-000000000000"
         ));
-    }
-
-    #[test]
-    fn video_create_upsert_keeps_name_unless_given() {
-        assert!(VIDEO_CREATE_SQL.contains("name = COALESCE($13, videos.name)"));
-    }
-
-    #[test]
-    fn video_create_upsert_requires_same_owner_and_returns_row() {
-        assert!(VIDEO_CREATE_SQL.contains("WHERE videos.owner_id = EXCLUDED.owner_id"));
-        assert!(VIDEO_CREATE_SQL.contains("RETURNING id"));
     }
 }

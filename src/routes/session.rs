@@ -16,27 +16,7 @@ pub struct SessionRequestParams {
     pub request_type: Option<String>,
     pub port: Option<u16>,
     pub platform: Option<String>,
-    /// Anti-CSRF value Cap Desktop checks on the sign-in callback.
     pub state: Option<String>,
-}
-
-/// Cap's rule for the sign-in `state` (`desktopSessionRequestQuerySchema`).
-/// Cap Desktop probes a custom server with a malformed `state` and expects a
-/// 400 before it trusts the server to echo `state` back.
-pub fn valid_sign_in_state(state: &str) -> bool {
-    (16..=128).contains(&state.len())
-        && state
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-}
-
-fn checked_state(state: Option<String>) -> Result<Option<String>, ApiError> {
-    match state {
-        Some(state) if state.is_empty() => Ok(None),
-        Some(state) if valid_sign_in_state(&state) => Ok(Some(state)),
-        Some(_) => Err(ApiError::BadRequest("invalid state".into())),
-        None => Ok(None),
-    }
 }
 
 #[derive(Deserialize)]
@@ -49,16 +29,34 @@ pub struct SessionForm {
     pub state: Option<String>,
 }
 
+/// Cap Desktop's sign-in `state`: echoed back on the callback so the desktop
+/// can reject callbacks it did not start. Same shape Cap's server accepts.
+pub fn valid_sign_in_state(state: &str) -> bool {
+    (16..=128).contains(&state.len())
+        && state
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+fn checked_state(state: Option<&str>) -> Result<Option<&str>, ApiError> {
+    match state.filter(|s| !s.is_empty()) {
+        Some(state) if valid_sign_in_state(state) => Ok(Some(state)),
+        Some(_) => Err(ApiError::BadRequest("invalid state".into())),
+        None => Ok(None),
+    }
+}
+
 /// GET /api/desktop/session/request?type=api_key&port=...&platform=...
 /// Shows a login/register page. On success the desktop receives an API key.
 pub async fn request(
     State(state): State<Arc<AppState>>,
     Query(params): Query<SessionRequestParams>,
 ) -> Result<axum::response::Response, ApiError> {
-    let sign_in_state = checked_state(params.state)?;
+    let sign_in_state = checked_state(params.state.as_deref())?;
     let html = render_session_page(
         params.port,
-        sign_in_state.as_deref(),
+        sign_in_state,
+        params.request_type.as_deref(),
         state.config.cap_signups,
         None,
     );
@@ -71,8 +69,7 @@ pub async fn request_post(
     axum::extract::Form(form): axum::extract::Form<SessionForm>,
 ) -> Result<axum::response::Response, ApiError> {
     let username = form.username.trim().to_string();
-    let sign_in_state = checked_state(form.state.clone())?;
-    let st = sign_in_state.as_deref();
+    let sign_in_state = checked_state(form.state.as_deref())?;
 
     let user_id = match form.action.as_str() {
         "register" => {
@@ -81,7 +78,8 @@ pub async fn request_post(
                     StatusCode::FORBIDDEN,
                     Html(render_session_page(
                         form.port,
-                        st,
+                        sign_in_state,
+                        None,
                         state.config.cap_signups,
                         Some("Registration is disabled on this server"),
                     )),
@@ -95,7 +93,8 @@ pub async fn request_post(
                         StatusCode::BAD_REQUEST,
                         Html(render_session_page(
                             form.port,
-                            st,
+                            sign_in_state,
+                            None,
                             state.config.cap_signups,
                             Some(&e.to_string()),
                         )),
@@ -111,7 +110,8 @@ pub async fn request_post(
                     StatusCode::UNAUTHORIZED,
                     Html(render_session_page(
                         form.port,
-                        st,
+                        sign_in_state,
+                        None,
                         state.config.cap_signups,
                         Some("Invalid username or password"),
                     )),
@@ -126,15 +126,12 @@ pub async fn request_post(
     let key = auth::mint_api_key(&state.db, &user_id, "desktop").await?;
 
     let mut params = format!("type=api_key&api_key={key}&user_id={user_id}");
-    if let Some(st) = st {
-        // Validated to URL-safe characters above.
-        params.push_str(&format!("&state={st}"));
+    if let Some(sign_in_state) = sign_in_state {
+        params.push_str(&format!("&state={sign_in_state}"));
     }
 
-    if let Some(port) = form.port {
-        if port == 0 {
-            return Err(ApiError::BadRequest("invalid port".into()));
-        }
+    // The page posts `port=0` when the desktop asked for the deep-link flow.
+    if let Some(port) = form.port.filter(|port| *port != 0) {
         let url = format!("http://127.0.0.1:{port}/?{params}");
         return Ok(Redirect::to(&url).into_response());
     }
@@ -146,6 +143,7 @@ pub async fn request_post(
 fn render_session_page(
     port: Option<u16>,
     sign_in_state: Option<&str>,
+    _request_type: Option<&str>,
     signups: bool,
     error: Option<&str>,
 ) -> String {
@@ -157,9 +155,11 @@ fn render_session_page(
         None => String::new(),
     };
     let port_val = port.unwrap_or_default();
-    // Only URL-safe characters reach here (`checked_state`), so no escaping.
     let state_input = match sign_in_state {
-        Some(st) => format!(r#"<input type="hidden" name="state" value="{st}" />"#),
+        Some(value) => format!(
+            r#"<input type="hidden" name="state" value="{}" />"#,
+            ui::html_escape(value)
+        ),
         None => String::new(),
     };
     let register_row = if signups {
@@ -344,22 +344,18 @@ fn render_session_page(
 }
 
 #[cfg(test)]
-mod tests {
+mod state_tests {
     use super::{checked_state, valid_sign_in_state};
 
     #[test]
-    fn sign_in_state_follows_cap_rule() {
+    fn sign_in_state_matches_cap_rules() {
         assert!(valid_sign_in_state("abcdefghijklmnopqrstuvwxyz012345"));
-        assert!(valid_sign_in_state("AAAAAAAAAAAAAAA-_"));
+        assert!(valid_sign_in_state(&"A_-9".repeat(10)));
         assert!(!valid_sign_in_state("x"));
-        assert!(!valid_sign_in_state("abcdefghijklmnop&x=1"));
         assert!(!valid_sign_in_state(&"a".repeat(129)));
-    }
-
-    #[test]
-    fn empty_state_is_absent_and_malformed_is_rejected() {
-        assert_eq!(checked_state(Some(String::new())).unwrap(), None);
+        assert!(!valid_sign_in_state("abcdefghijklmnop&evil=1"));
+        assert!(checked_state(Some("x")).is_err());
+        assert_eq!(checked_state(Some("")).unwrap(), None);
         assert_eq!(checked_state(None).unwrap(), None);
-        assert!(checked_state(Some("x".into())).is_err());
     }
 }

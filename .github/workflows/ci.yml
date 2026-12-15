@@ -44,13 +44,13 @@ jobs:
       - name: test (unit)
         run: cargo test --locked
 
+      - name: install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+
       - name: test (integration)
         env:
           DATABASE_URL: postgres://cap:cap@localhost:5432/cap_test
         run: cargo test --locked -- --ignored --test-threads=1
-
-      - name: install ffmpeg
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg
 
       - name: contract tests
         env:

@@ -43,6 +43,12 @@ commitment.
 - Per-video download preference: share pages use `controlsList="nodownload"` when
   disabled, and `GET /api/playlist?...&download=true` is forbidden for non-owners.
   Streaming playback URLs remain available so viewers can still watch.
+- Cap Desktop (GPUI) upload verification: multipart completes return an
+  `objectIdentity`, part uploads return an `ETag`, and `recording-complete`
+  with a `verification` body checks size, content hash, duration, audio and a
+  full `ffmpeg` decode in the background before issuing a receipt.
+- Sign-in `state` validation and echo, so Cap Desktop can reject callbacks it
+  did not start.
 - `GET /health` DB reachability checks.
 - Automatic forward-only SQL migrations and graceful SIGINT/SIGTERM shutdown.
 
@@ -94,7 +100,7 @@ authenticated collaboration routes accept a JWT or API key.
 | `POST`, `DELETE` | `/api/desktop/s3/config`, `/s3/config/test`, `/s3/config/delete`, `/storage/set-active`, `/storage/google-drive/*` | Refused: storage is configured on the server |
 | `POST` | `/api/upload/signed`, `/signed/batch` | Signed local upload URLs |
 | `POST` | `/api/upload/multipart/initiate`, `/presign-part`, `/complete`, `/abort` | Local multipart lifecycle |
-| `POST` | `/api/upload/recording-complete` | Queue Instant Mode mux |
+| `POST` | `/api/upload/recording-complete` | Queue Instant Mode mux; with `verification`, verify the upload and return the receipt Cap Desktop needs before deleting its local copy |
 | `GET` | `/api/playlist` | Public MP4 redirect or generated segment playlist |
 | `GET` | `/api/changelog`, `/changelog/status` | Empty/no-update Desktop compatibility responses |
 
@@ -162,7 +168,8 @@ Put server behind HTTPS, then set Cap Desktop's Cap Server URL to `WEB_URL`.
 | `S3_SECRET_KEY` | for `s3` | none | SigV4 secret key |
 | `S3_PATH_STYLE` | no | `false` | `true`/`1` for path-style presigned URLs |
 | `PORT` | no | `8080` | HTTP listen port |
-| `FFMPEG_PATH` | no | `ffmpeg` | Instant Mode muxer executable |
+| `FFMPEG_PATH` | no | `ffmpeg` | Instant Mode muxer and upload-verification decoder |
+| `FFPROBE_PATH` | no | `ffprobe` beside `FFMPEG_PATH` | Upload-verification probe |
 | `RUST_LOG` | no | `info` | Tracing filter |
 
 ### S3 experimental (outside 1.0 support)
