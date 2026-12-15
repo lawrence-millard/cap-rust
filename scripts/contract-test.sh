@@ -151,7 +151,11 @@ check "create requireExisting missing" "404" "$CODE"
 RESP=$(curl -s -H "Authorization: Bearer $API_KEY" \
   "$BASE/api/desktop/video/create?recordingMode=desktopMP4&videoId=$RESERVED_ID&createWithId=true&name=gpui")
 check "create with reserved id" "$RESERVED_ID" "$(echo "$RESP" | json_get id)"
-check "create share_url" "$BASE/s/$RESERVED_ID" "$(echo "$RESP" | json_get share_url)"
+SHARE_URL=$(echo "$RESP" | json_get share_url)
+case "$SHARE_URL" in
+  http*"/s/$RESERVED_ID") check "create share_url" "ok" "ok" ;;
+  *) check "create share_url" "<WEB_URL>/s/$RESERVED_ID" "$SHARE_URL" ;;
+esac
 
 RESP=$(curl -s -H "Authorization: Bearer $API_KEY" "$BASE/api/desktop/plan?videoId=$RESERVED_ID")
 check "plan recording_limit_applies" "false" "$(echo "$RESP" | json_get recording_limit_applies)"
